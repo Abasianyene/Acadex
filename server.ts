@@ -168,7 +168,9 @@ function attachOptionalAuth(req: AuthenticatedRequest, res: Response, next: Next
   if (resolved.user) {
     const isMutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
     if (resolved.viaCookie && isMutating && !hasValidCsrfGuard(req)) {
-      res.status(403).json({ error: 'Invalid request origin for session cookie.' });
+      res.status(403).json({
+        error: 'Your session could not be verified. Please refresh the page and sign in again.',
+      });
       return;
     }
     req.currentUser = resolved.user;
@@ -185,7 +187,9 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
   }
   const isMutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
   if (resolved.viaCookie && isMutating && !hasValidCsrfGuard(req)) {
-    res.status(403).json({ error: 'Invalid request origin for session cookie.' });
+    res.status(403).json({
+      error: 'Your session could not be verified. Please refresh the page and sign in again.',
+    });
     return;
   }
   req.currentUser = resolved.user;
@@ -472,7 +476,7 @@ app.post('/api/auth/verify-email/request', requireAuth, authRateLimiter, async (
     } catch (err) {
       console.error('Failed to send email verification message:', err);
       res.status(502).json({
-        error: 'Unable to send verification email right now. Check SMTP/mail provider settings.',
+        error: 'Unable to send the verification email right now. Please try again later.',
       });
       return;
     }
@@ -544,7 +548,7 @@ app.post('/api/auth/forgot-password', authRateLimiter, async (req: Request, res:
   if (!isEmailDeliveryConfigured()) {
     res.status(503).json({
       error:
-        'Outgoing email is not configured on this server yet. Add SMTP credentials (SMTP_HOST, SMTP_USER, SMTP_PASS) or RESEND_API_KEY in server Secrets to send password reset emails.',
+        'Password reset emails are not enabled yet. Please ask your school administrator for a temporary reset code.',
     });
     return;
   }
@@ -577,7 +581,8 @@ app.post('/api/auth/forgot-password', authRateLimiter, async (req: Request, res:
     } catch (err) {
       console.error('Failed to send password reset email:', err);
       res.status(502).json({
-        error: 'Unable to send the reset code email right now. Please check email provider settings and try again.',
+        error:
+          'Unable to send the reset code right now. Please try again later or ask your administrator for help.',
       });
       return;
     }
@@ -704,6 +709,8 @@ app.get('/api/institution', requireAuth, (req: AuthenticatedRequest, res: Respon
     res.json({
       institution: {
         ...summary,
+        code: '',
+        ownerId: '',
         members: [],
         whitelist: [],
       },
@@ -750,7 +757,7 @@ app.put('/api/institution/settings', requireAuth, (req: AuthenticatedRequest, re
   }
   const inst = findInstitutionById(user.institutionId);
   if (!inst || inst.ownerId !== user.id) {
-    res.status(403).json({ error: 'Forbidden.' });
+    res.status(403).json({ error: 'You do not have permission to perform this action.' });
     return;
   }
   const body = (req.body ?? {}) as Record<string, unknown>;
@@ -773,7 +780,7 @@ app.put('/api/institution/settings', requireAuth, (req: AuthenticatedRequest, re
       body.joinPolicy !== 'approval_required' &&
       body.joinPolicy !== 'roster_only'
     ) {
-      res.status(400).json({ error: 'Join policy must be open, approval_required, or roster_only.' });
+      res.status(400).json({ error: 'Please select a valid member verification policy.' });
       return;
     }
     patch.joinPolicy = body.joinPolicy;
@@ -813,7 +820,7 @@ app.put('/api/institution/grading', requireAuth, (req: AuthenticatedRequest, res
   }
   const inst = findInstitutionById(user.institutionId);
   if (!inst || inst.ownerId !== user.id) {
-    res.status(403).json({ error: 'Forbidden.' });
+    res.status(403).json({ error: 'You do not have permission to perform this action.' });
     return;
   }
 
@@ -905,7 +912,7 @@ app.post(
     }
     const inst = findInstitutionById(user.institutionId);
     if (!inst || inst.ownerId !== user.id) {
-      res.status(403).json({ error: 'Forbidden.' });
+      res.status(403).json({ error: 'You do not have permission to perform this action.' });
       return;
     }
     const nextCode = regenerateInstitutionCode(inst);
@@ -1024,7 +1031,9 @@ app.post(
   (req: AuthenticatedRequest, res: Response) => {
     const user = req.currentUser!;
     if (user.role !== 'institution' || !user.institutionId) {
-      res.status(403).json({ error: 'Only institution administrators can manage the roster whitelist.' });
+      res
+        .status(403)
+        .json({ error: 'Only institution administrators can manage the pre-approved roster.' });
       return;
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1068,7 +1077,7 @@ app.post(
       action: 'WHITELIST_UPDATED',
       targetType: 'whitelist',
       targetId: user.institutionId,
-      details: `Added/updated ${result.addedCount} roster whitelist entry(ies) (${result.autoApprovedCount} pending member(s) auto-approved).`,
+      details: `Added/updated ${result.addedCount} pre-approved roster entry(ies) (${result.autoApprovedCount} pending member(s) auto-approved).`,
     });
     res.json({
       ...result,
@@ -1083,7 +1092,9 @@ app.delete(
   (req: AuthenticatedRequest, res: Response) => {
     const user = req.currentUser!;
     if (user.role !== 'institution' || !user.institutionId) {
-      res.status(403).json({ error: 'Only institution administrators can manage the roster whitelist.' });
+      res
+        .status(403)
+        .json({ error: 'Only institution administrators can manage the pre-approved roster.' });
       return;
     }
     const removed = removeWhitelistEntry(user.institutionId, String(req.params.entryId));
@@ -1097,7 +1108,7 @@ app.delete(
       action: 'WHITELIST_REMOVED',
       targetType: 'whitelist',
       targetId: String(req.params.entryId),
-      details: `Removed roster whitelist entry ${req.params.entryId}.`,
+      details: 'Removed a pre-approved roster entry.',
     });
     res.json({ institution: getInstitutionSummary(user.institutionId) });
   }
@@ -1109,7 +1120,9 @@ app.get(
   (req: AuthenticatedRequest, res: Response) => {
     const user = req.currentUser!;
     if (user.role !== 'institution' || !user.institutionId) {
-      res.status(403).json({ error: 'Only institution administrators can inspect the institution audit trail.' });
+      res
+        .status(403)
+        .json({ error: 'Only institution administrators can view the institution activity log.' });
       return;
     }
     const logs = listAuditLogsForInstitution(user.institutionId);
@@ -1133,7 +1146,7 @@ app.post('/api/exams', requireAuth, (req: AuthenticatedRequest, res: Response) =
 
   const { exam, entryCode, error } = validateAndBuildExam(req.body, user);
   if (error || !exam) {
-    res.status(400).json({ error: error || 'Invalid assessment payload.' });
+    res.status(400).json({ error: error || 'Please check the assessment details and try again.' });
     return;
   }
 
@@ -1161,7 +1174,9 @@ app.post('/api/exams/import', requireAuth, (req: AuthenticatedRequest, res: Resp
   for (const item of items) {
     const { exam, entryCode, error } = validateAndBuildExam(item, user);
     if (error || !exam) {
-      res.status(400).json({ error: error || 'Invalid exam in import payload.' });
+      res.status(400).json({
+        error: error || 'One or more imported assessments contain missing or invalid details.',
+      });
       return;
     }
     saveCustomExam(exam, entryCode);
@@ -1185,7 +1200,7 @@ app.put('/api/exams/:id', requireAuth, (req: AuthenticatedRequest, res: Response
 
   const { exam, entryCode, error } = validateAndBuildExam(req.body, user, existing);
   if (error || !exam) {
-    res.status(400).json({ error: error || 'Invalid assessment payload.' });
+    res.status(400).json({ error: error || 'Please check the assessment details and try again.' });
     return;
   }
   exam.createdAt = existing.createdAt;
@@ -1473,11 +1488,11 @@ app.get('/api/sessions/active', requireAuth, (req: AuthenticatedRequest, res: Re
 app.get('/api/sessions/:sessionId', attachOptionalAuth, (req: AuthenticatedRequest, res: Response) => {
   const session = getServerSession(String(req.params.sessionId));
   if (!session || session.status !== 'active') {
-    res.status(404).json({ error: 'Assessment session expired or not found.' });
+    res.status(404).json({ error: 'This assessment sitting has expired or could not be found.' });
     return;
   }
   if (session.userId && req.currentUser?.id !== session.userId) {
-    res.status(403).json({ error: 'Session does not belong to the signed-in user.' });
+    res.status(403).json({ error: 'This assessment sitting belongs to another account. Please sign in with the right account.' });
     return;
   }
   const payload = buildHydratedActiveSessionPayload(session, req.currentUser ?? null);
@@ -1552,7 +1567,7 @@ app.put(
     }
 
     if (!('session' in result)) {
-      res.status(400).json({ error: 'Unable to update session progress.' });
+      res.status(400).json({ error: 'Unable to save your current progress right now.' });
       return;
     }
 
@@ -1654,7 +1669,7 @@ app.post(
 
     if (exam.requiresEntryCode) {
       if (!serverSess || serverSess.examId !== exam.id) {
-        res.status(403).json({ error: 'Valid unlocked exam session is required for submission.' });
+        res.status(403).json({ error: 'Please unlock and start the exam before submitting.' });
         return;
       }
     }
@@ -1727,9 +1742,11 @@ app.get('/api/attempts', requireAuth, (req: AuthenticatedRequest, res: Response)
 });
 
 app.delete('/api/attempts/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  const deleted = deleteAttemptForUser(String(req.params.id), req.currentUser!);
-  if (!deleted) {
-    res.status(404).json({ error: 'Result record not found or access denied.' });
+  const outcome = deleteAttemptForUser(String(req.params.id), req.currentUser!);
+  if (!outcome.ok) {
+    res
+      .status(outcome.status ?? 404)
+      .json({ error: outcome.error || 'Result record not found or access denied.' });
     return;
   }
   res.json({ ok: true });
@@ -1742,7 +1759,7 @@ app.post('/api/attempts/:id/override', requireAuth, (req: AuthenticatedRequest, 
   const overrideNote = typeof body.overrideNote === 'string' ? body.overrideNote : undefined;
 
   if (!questionId) {
-    res.status(400).json({ error: 'Question identifier is required.' });
+    res.status(400).json({ error: 'Please select a question before saving a mark.' });
     return;
   }
 
@@ -1763,7 +1780,7 @@ app.post('/api/attempts/:id/override', requireAuth, (req: AuthenticatedRequest, 
 });
 
 app.use('/api', (_req: Request, res: Response) => {
-  res.status(404).json({ error: 'API endpoint not found.' });
+  res.status(404).json({ error: 'The requested action could not be found.' });
 });
 
 app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
@@ -1772,7 +1789,7 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     'status' in err &&
     (err as { status?: number }).status === 400
   ) {
-    res.status(400).json({ error: 'Malformed JSON request body.' });
+    res.status(400).json({ error: 'We could not read your request. Please refresh the page and try again.' });
     return;
   }
 
@@ -1782,16 +1799,16 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     'type' in err &&
     (err as { type?: string }).type === 'entity.too.large'
   ) {
-    res.status(413).json({ error: 'Request payload exceeds the 256 KB security limit.' });
+    res.status(413).json({ error: 'This submission or file is too large. Please shorten long text or upload a smaller file.' });
     return;
   }
 
   console.error('[Acadex Server Error]', err);
   if (req.path.startsWith('/api/')) {
-    res.status(500).json({ error: 'An unexpected server error occurred. Please try again.' });
+    res.status(500).json({ error: 'Something unexpected went wrong. Please try again in a moment.' });
     return;
   }
-  res.status(500).send('An unexpected error occurred.');
+  res.status(500).send('Something unexpected went wrong. Please try again in a moment.');
 });
 
 async function startServer() {

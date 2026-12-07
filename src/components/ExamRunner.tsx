@@ -287,7 +287,7 @@ export function ExamRunner({
         setRunnerError(
           err instanceof ApiError
             ? err.message
-            : 'Unable to submit your exam right now. Your answers remain saved locally.'
+            : 'Unable to submit your exam right now. Your answers are still saved—please try again.'
         );
         setShowSubmitModal(true);
       } finally {
@@ -927,7 +927,7 @@ export function ExamRunner({
                 {syncState === 'saving'
                   ? 'Saving...'
                   : syncState === 'saved'
-                    ? 'Saved to server'
+                    ? 'Progress saved'
                     : 'Auto-saved'}
               </p>
             </div>
@@ -1029,7 +1029,7 @@ export function ExamRunner({
                 Submit Assessment?
               </h2>
               <p className="text-sm text-slate-600">
-                Your answers are verified and graded securely on the server upon submission.
+                Your answers are saved and graded automatically once you submit.
               </p>
             </div>
 

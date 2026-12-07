@@ -62,7 +62,7 @@ export function AccountSecurityModal({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setPasswordStatus('Password updated and active session refreshed.');
+      setPasswordStatus('Your password has been updated.');
     } catch (err) {
       setErrorMessage(
         err instanceof ApiError ? err.message : 'Unable to update password right now.'

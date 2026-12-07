@@ -55,6 +55,44 @@ interface InstitutionPanelProps {
   onSignOut: () => void;
 }
 
+const ACTIVITY_ACTION_LABELS: Record<string, string> = {
+  MEMBER_JOINED: 'Member Joined',
+  MEMBER_LEFT: 'Member Left',
+  MEMBER_APPROVED: 'Member Approved',
+  MEMBER_UPDATED: 'Member Updated',
+  MEMBER_REMOVED: 'Member Removed',
+  MEMBER_RESET_CODE: 'Password Reset Issued',
+  SETTINGS_UPDATE: 'Settings Updated',
+  GRADING_UPDATE: 'Grading Scale Updated',
+  GRADING_RESET: 'Grading Scale Reset',
+  JOIN_CODE_ROTATED: 'Join Code Rotated',
+  WHITELIST_UPDATED: 'Pre-Approved Roster Updated',
+  WHITELIST_REMOVED: 'Roster Entry Removed',
+  ENTRY_CODE_ROTATED: 'Entry Code Rotated',
+  ENTRY_CODE_RELEASED: 'Entry Code Released',
+  ENTRY_CODE_HELD: 'Entry Code Held',
+  RESULTS_PUBLISHED: 'Results Published',
+  RESULTS_HELD: 'Results Held',
+  ATTEMPT_DELETED: 'Submission Deleted',
+  GRADE_OVERRIDE: 'Mark Adjusted',
+};
+
+function formatActivityAction(action: string): string {
+  if (ACTIVITY_ACTION_LABELS[action]) return ACTIVITY_ACTION_LABELS[action];
+  return action
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+function formatJoinPolicyLabel(policy: InstitutionJoinPolicy): string {
+  if (policy === 'roster_only') return 'Pre-Approved Roster Only';
+  if (policy === 'open') return 'Open Auto-Join';
+  return 'Admin Approval';
+}
+
 export function InstitutionPanel({
   user,
   onUserUpdated,
@@ -138,7 +176,7 @@ export function InstitutionPanel({
       setAuditLogs(logs);
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : 'Unable to load institution audit logs.'
+        err instanceof ApiError ? err.message : 'Unable to load institution activity log.'
       );
     } finally {
       setIsLoadingAudit(false);
@@ -269,10 +307,12 @@ export function InstitutionPanel({
       const res = await updateInstitutionSettingsApi({ joinPolicy: nextPolicy });
       setInstitution(res.institution);
       onUserUpdated(res.user);
-      setStatusMessage(`Member verification policy updated to ${nextPolicy.replace('_', ' ')}.`);
+      setStatusMessage(
+        `Member verification policy updated to ${formatJoinPolicyLabel(nextPolicy)}.`
+      );
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : 'Unable to update join policy.'
+        err instanceof ApiError ? err.message : 'Unable to update verification policy.'
       );
     }
   };
@@ -324,7 +364,7 @@ export function InstitutionPanel({
     setErrorMessage(null);
     setStatusMessage(null);
     if (!wlEmail.trim().includes('@')) {
-      setErrorMessage('Enter a valid email address to add to the roster whitelist.');
+      setErrorMessage('Enter a valid email address to add to the pre-approved roster.');
       return;
     }
     try {
@@ -343,13 +383,15 @@ export function InstitutionPanel({
       setWlRegNo('');
       setWlClass('');
       setStatusMessage(
-        `Added ${res.addedCount} whitelist entry${
-          res.autoApprovedCount > 0 ? ` (auto-approved ${res.autoApprovedCount} waiting user)` : ''
+        `Added ${res.addedCount} roster ${res.addedCount === 1 ? 'entry' : 'entries'}${
+          res.autoApprovedCount > 0
+            ? ` (auto-approved ${res.autoApprovedCount} waiting ${res.autoApprovedCount === 1 ? 'user' : 'users'})`
+            : ''
         }.`
       );
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : 'Unable to add whitelist entry.'
+        err instanceof ApiError ? err.message : 'Unable to add roster entry.'
       );
     }
   };
@@ -362,7 +404,7 @@ export function InstitutionPanel({
       .map((l) => l.trim())
       .filter(Boolean);
     if (lines.length === 0) {
-      setErrorMessage('Paste at least one CSV line (email,name,role,regNo,class).');
+      setErrorMessage('Paste at least one row (email, name, role, ID, class).');
       return;
     }
     const entries: Array<{
@@ -386,7 +428,7 @@ export function InstitutionPanel({
       });
     }
     if (entries.length === 0) {
-      setErrorMessage('No valid email rows found. Format: email,name,role,regNo,class');
+      setErrorMessage('No valid email rows found. Format: email, name, role, ID, class');
       return;
     }
     try {
@@ -395,13 +437,15 @@ export function InstitutionPanel({
       setWlBulkCsv('');
       setShowBulkWhitelist(false);
       setStatusMessage(
-        `Imported ${res.addedCount} whitelist entries${
-          res.autoApprovedCount > 0 ? ` (${res.autoApprovedCount} pending accounts approved)` : ''
+        `Imported ${res.addedCount} roster ${res.addedCount === 1 ? 'entry' : 'entries'}${
+          res.autoApprovedCount > 0
+            ? ` (${res.autoApprovedCount} pending ${res.autoApprovedCount === 1 ? 'account' : 'accounts'} approved)`
+            : ''
         }.`
       );
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : 'Unable to import roster whitelist.'
+        err instanceof ApiError ? err.message : 'Unable to import pre-approved roster.'
       );
     }
   };
@@ -412,10 +456,10 @@ export function InstitutionPanel({
     try {
       const updated = await removeInstitutionWhitelistApi(entryId);
       setInstitution(updated);
-      setStatusMessage('Removed entry from roster whitelist.');
+      setStatusMessage('Removed entry from pre-approved roster.');
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : 'Unable to remove whitelist entry.'
+        err instanceof ApiError ? err.message : 'Unable to remove roster entry.'
       );
     }
   };
@@ -511,7 +555,7 @@ export function InstitutionPanel({
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">{user.name}</h1>
           <p className="text-xs text-slate-500">
-            Signed in with server-verified session authentication
+            Signed in securely to Acadex
           </p>
         </div>
 
@@ -600,7 +644,7 @@ export function InstitutionPanel({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Audit Trail
+              Activity Log
             </button>
           </div>
 
@@ -625,11 +669,11 @@ export function InstitutionPanel({
               <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">
-                    Institution Audit &amp; Moderation Log
+                    Institution Activity &amp; Moderation Log
                   </h2>
                   <p className="text-xs text-slate-500">
                     Tracks setting updates, entry code rotations, result publishing, roster
-                    approvals, and grade overrides.
+                    approvals, and grade adjustments.
                   </p>
                 </div>
                 <button
@@ -647,10 +691,10 @@ export function InstitutionPanel({
               </div>
 
               {isLoadingAudit ? (
-                <div className="py-8 text-center text-xs text-slate-500">Loading audit trail...</div>
+                <div className="py-8 text-center text-xs text-slate-500">Loading activity log...</div>
               ) : auditLogs.length === 0 ? (
                 <div className="py-8 text-center text-sm text-slate-500">
-                  No audit events recorded yet.
+                  No activity recorded yet.
                 </div>
               ) : (
                 <div className="border border-slate-200 rounded-lg overflow-hidden">
@@ -672,12 +716,16 @@ export function InstitutionPanel({
                             </td>
                             <td className="py-2.5 px-4 whitespace-nowrap">
                               <span className="font-semibold text-slate-900">{log.actorName}</span>
-                              <span className="ml-1.5 text-[11px] text-slate-500 capitalize">
-                                ({log.actorRole})
+                              <span className="ml-1.5 text-[11px] text-slate-500">
+                                ({log.actorRole === 'institution'
+                                  ? 'Administrator'
+                                  : log.actorRole === 'teacher'
+                                    ? tierProfile.educatorSingular
+                                    : tierProfile.learnerSingular})
                               </span>
                             </td>
-                            <td className="py-2.5 px-4 font-mono text-xs text-brand-700 whitespace-nowrap">
-                              {log.action}
+                            <td className="py-2.5 px-4 font-medium text-xs text-brand-700 whitespace-nowrap">
+                              {formatActivityAction(log.action)}
                             </td>
                             <td className="py-2.5 px-4 text-xs text-slate-700">{log.details}</td>
                           </tr>
@@ -740,7 +788,7 @@ export function InstitutionPanel({
                     className="h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                   >
                     <option value="approval_required">Policy: Admin Approval</option>
-                    <option value="roster_only">Policy: Roster Whitelist Only</option>
+                    <option value="roster_only">Policy: Pre-Approved Roster Only</option>
                     <option value="open">Policy: Open Auto-Join</option>
                   </select>
                   <div className="px-3.5 py-2 rounded-lg bg-brand-50 border border-brand-200 font-mono text-sm font-semibold text-brand-900 tracking-wider">
@@ -1055,11 +1103,11 @@ export function InstitutionPanel({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Pre-Approved Roster Whitelist ({institution?.whitelist.length ?? 0})
+                  Pre-Approved Roster ({institution?.whitelist.length ?? 0})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Whitelisted emails automatically receive approved membership and pre-filled
-                  ID/class fields on signup.
+                  Pre-approved emails automatically receive membership approval and pre-filled
+                  ID and class fields on signup.
                 </p>
               </div>
               <button
@@ -1067,14 +1115,14 @@ export function InstitutionPanel({
                 onClick={() => setShowBulkWhitelist((prev) => !prev)}
                 className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 self-start"
               >
-                {showBulkWhitelist ? 'Single Entry Form' : 'Bulk CSV Import'}
+                {showBulkWhitelist ? 'Single Entry Form' : 'Bulk Import'}
               </button>
             </div>
 
             {showBulkWhitelist ? (
               <div className="space-y-3">
                 <label htmlFor="wl-bulk-csv" className="block text-xs font-semibold text-slate-700">
-                  Paste CSV lines (email,name,role,regNo,class)
+                  Paste comma-separated entries (email, name, role, ID, class)
                 </label>
                 <textarea
                   id="wl-bulk-csv"
@@ -1089,7 +1137,7 @@ export function InstitutionPanel({
                   onClick={handleAddWhitelistBulk}
                   className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700"
                 >
-                  Import Roster CSV
+                  Import Roster
                 </button>
               </div>
             ) : (
@@ -1103,7 +1151,7 @@ export function InstitutionPanel({
                   value={wlEmail}
                   onChange={(e) => setWlEmail(e.target.value)}
                   placeholder="Email *"
-                  aria-label="Whitelist email"
+                  aria-label="Pre-approved email"
                   className="sm:col-span-2 h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                 />
                 <input
@@ -1111,13 +1159,13 @@ export function InstitutionPanel({
                   value={wlName}
                   onChange={(e) => setWlName(e.target.value)}
                   placeholder="Full Name"
-                  aria-label="Whitelist full name"
+                  aria-label="Pre-approved full name"
                   className="h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                 />
                 <select
                   value={wlRole}
                   onChange={(e) => setWlRole(e.target.value as 'student' | 'teacher')}
-                  aria-label="Whitelist role"
+                  aria-label="Pre-approved role"
                   className="h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                 >
                   <option value="student">{tierProfile.learnerSingular}</option>
@@ -1128,7 +1176,7 @@ export function InstitutionPanel({
                   value={wlRegNo}
                   onChange={(e) => setWlRegNo(e.target.value)}
                   placeholder="Reg / Staff ID"
-                  aria-label="Whitelist registration ID"
+                  aria-label="Pre-approved registration ID"
                   className="h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                 />
                 <div className="flex gap-2">
@@ -1137,12 +1185,12 @@ export function InstitutionPanel({
                     value={wlClass}
                     onChange={(e) => setWlClass(e.target.value)}
                     placeholder="Class"
-                    aria-label="Whitelist class or department"
+                    aria-label="Pre-approved class or department"
                     className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                   />
                   <button
                     type="submit"
-                    aria-label="Add to whitelist"
+                    aria-label="Add to pre-approved roster"
                     className="px-3 h-9 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1179,7 +1227,7 @@ export function InstitutionPanel({
                             <button
                               type="button"
                               onClick={() => handleRemoveWhitelist(entry.id)}
-                              aria-label={`Remove ${entry.email} from whitelist`}
+                              aria-label={`Remove ${entry.email} from pre-approved roster`}
                               className="p-1 text-slate-400 hover:text-red-600 rounded"
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1234,7 +1282,9 @@ export function InstitutionPanel({
                     type="text"
                     value={profileRegNo}
                     onChange={(e) => setProfileRegNo(e.target.value)}
-                    placeholder="e.g., CSC/2025/014"
+                    placeholder={
+                      user.role === 'teacher' ? 'e.g., STAFF/CSC/014' : 'e.g., CSC/2025/014'
+                    }
                     className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                   />
                 </div>
@@ -1243,14 +1293,18 @@ export function InstitutionPanel({
                     htmlFor="profile-class"
                     className="block text-xs font-semibold text-slate-700"
                   >
-                    Class / Department
+                    {user.role === 'teacher' ? 'Department' : 'Class / Department'}
                   </label>
                   <input
                     id="profile-class"
                     type="text"
                     value={profileClass}
                     onChange={(e) => setProfileClass(e.target.value)}
-                    placeholder="e.g., 200 Level / JSS 2"
+                    placeholder={
+                      user.role === 'teacher'
+                        ? 'e.g., Computer Science Dept.'
+                        : 'e.g., 200 Level / JSS 2'
+                    }
                     className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
                   />
                 </div>
@@ -1272,8 +1326,8 @@ export function InstitutionPanel({
                   Email Ownership Verification
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Confirm ownership of <strong>{user.email}</strong> for school approval and audit
-                  records.
+                  Confirm ownership of <strong>{user.email}</strong> for school approval and
+                  account recovery.
                 </p>
               </div>
               <span
@@ -1341,8 +1395,8 @@ export function InstitutionPanel({
           <div className="space-y-1">
             <h2 className="text-lg font-semibold text-slate-900">Institution Membership</h2>
             <p className="text-sm text-slate-600">
-              Link your {user.role} account to a school or organization using its join code to
-              access private institution exams.
+              Link your {roleLabel.toLowerCase()} account to a school or organization using the
+              join code provided by your administrator.
             </p>
           </div>
 
@@ -1356,11 +1410,6 @@ export function InstitutionPanel({
                       : 'Linked Institution'}
                   </div>
                   <div className="text-base font-bold text-slate-900">{user.institutionName}</div>
-                  {user.institutionCode && (
-                    <div className="text-xs font-mono text-slate-600">
-                      Code: {user.institutionCode}
-                    </div>
-                  )}
                 </div>
 
                 <button

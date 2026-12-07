@@ -16,12 +16,14 @@ import {
   ExamSessionConfig,
   InstitutionLevel,
   ServerActiveSessionPayload,
+  UserAccount,
 } from '../types/exam';
 import { getInstitutionProfile } from '../utils/institutionProfile';
 import { formatTimeRemaining, getTotalExamPoints } from '../utils/storage';
 
 interface ExamBriefingProps {
   exam: Exam;
+  currentUser?: UserAccount | null;
   initialCandidateName: string;
   institutionLevel?: InstitutionLevel;
   errorMessage?: string | null;
@@ -34,6 +36,7 @@ interface ExamBriefingProps {
 
 export function ExamBriefing({
   exam,
+  currentUser = null,
   initialCandidateName,
   institutionLevel,
   errorMessage = null,
@@ -43,7 +46,7 @@ export function ExamBriefing({
   onStart,
   onResumeConflictingSession,
 }: ExamBriefingProps) {
-  const [candidateName, setCandidateName] = useState(initialCandidateName);
+  const [candidateName, setCandidateName] = useState(currentUser?.name || initialCandidateName);
   const [entryCode, setEntryCode] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
@@ -89,8 +92,9 @@ export function ExamBriefing({
       return;
     }
 
+    const resolvedName = currentUser?.name || candidateName.trim() || tierProfile.learnerSingular;
     onStart({
-      candidateName: candidateName.trim() || tierProfile.learnerSingular,
+      candidateName: resolvedName,
       entryCode: exam.requiresEntryCode ? normalizedCode : undefined,
       shuffleQuestions,
       shuffleOptions,
@@ -295,22 +299,48 @@ export function ExamBriefing({
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="candidate-name"
-              className="block text-xs font-semibold text-slate-700"
-            >
-              {institutionLevel ? `${tierProfile.learnerSingular} Name` : 'Candidate Name'}
-            </label>
-            <input
-              id="candidate-name"
-              type="text"
-              value={candidateName}
-              onChange={(e) => setCandidateName(e.target.value)}
-              placeholder="Enter full name (optional)"
-              className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600"
-            />
-          </div>
+          {currentUser ? (
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="text-slate-500 font-medium">
+                  {currentUser.role === 'institution'
+                    ? 'Previewing As Administrator'
+                    : currentUser.role === 'teacher'
+                      ? `Previewing As ${tierProfile.educatorSingular}`
+                      : institutionLevel
+                        ? `Verified ${tierProfile.learnerSingular}`
+                        : 'Verified Candidate'}
+                </div>
+                <div className="text-sm font-semibold text-slate-900 mt-0.5">
+                  {currentUser.name}
+                </div>
+              </div>
+              {(currentUser.studentRegNo || currentUser.departmentOrClass) && (
+                <div className="text-right font-mono text-[11px] text-slate-600">
+                  {[currentUser.studentRegNo, currentUser.departmentOrClass]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="candidate-name"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                {institutionLevel ? `${tierProfile.learnerSingular} Name` : 'Candidate Name'}
+              </label>
+              <input
+                id="candidate-name"
+                type="text"
+                value={candidateName}
+                onChange={(e) => setCandidateName(e.target.value)}
+                placeholder="Enter full name (optional)"
+                className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600"
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex items-start gap-3 p-3.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
@@ -407,8 +437,8 @@ export function ExamBriefing({
           <div className="flex items-start gap-2.5">
             <Clock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Your timer and responses stay synced with the server continuously, so accidental
-              refreshes do not erase your work.
+              Your timer and answers are saved continuously, so accidental refreshes do not erase
+              your work.
             </span>
           </div>
           <div className="flex items-start gap-2.5">
@@ -483,8 +513,12 @@ export function ExamBriefing({
                         ? 'Not Open Yet'
                         : 'Attempt Limit Reached'
                 : isStarting
-                  ? 'Verifying Code...'
-                  : 'Begin Assessment'}
+                  ? exam.requiresEntryCode
+                    ? 'Checking Code...'
+                    : 'Starting...'
+                  : currentUser?.role === 'institution' || exam.hasAnswerKey
+                    ? 'Begin Preview'
+                    : 'Begin Assessment'}
             </span>
             {!isBlocked && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
           </button>

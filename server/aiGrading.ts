@@ -27,7 +27,7 @@ function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new AiGradingError(
-      'AI theory grading requires a configured server GEMINI_API_KEY in Settings > Secrets.',
+      'Automated essay grading is unavailable right now; written answers will be saved for lecturer review.',
       503
     );
   }
@@ -163,7 +163,10 @@ export async function evaluateTheoryQuestionWithAi(params: {
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
-        throw new AiGradingError('AI grading service returned an empty evaluation.', 502);
+        throw new AiGradingError(
+          'Automated grading could not score this answer right now. Please try again.',
+          502
+        );
       }
 
       const parsed = JSON.parse(rawText) as Partial<AiTheoryEvaluationPayload>;
@@ -230,19 +233,19 @@ export async function evaluateTheoryQuestionWithAi(params: {
   }
   if (errStatus === 429) {
     throw new AiGradingError(
-      'AI theory grading quota was reached. Please retry in a moment or check Settings > Secrets.',
+      'Automated grading is busy right now. Please wait a moment and try again.',
       429
     );
   }
   const msg = lastError instanceof Error ? lastError.message : '';
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
     throw new AiGradingError(
-      'The configured GEMINI_API_KEY was rejected. Please verify it in Settings > Secrets.',
+      'Automated grading is unavailable right now. Your written answer has been saved for manual review.',
       502
     );
   }
   throw new AiGradingError(
-    'Unable to complete AI grading for theory answers right now. Please try again.',
+    'Unable to grade theory answers automatically right now. Please try again.',
     502
   );
 }

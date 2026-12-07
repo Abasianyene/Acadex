@@ -286,7 +286,7 @@ export function AuthView({
             Assessments built for students, teachers, and institutions
           </h1>
           <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Sign in or create an account to unlock protected examination sessions, server-verified
+            Sign in or create an account to unlock protected examination sessions, automated
             grading, custom test authoring, and institution join codes.
           </p>
 
@@ -325,7 +325,7 @@ export function AuthView({
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Unique exam entry codes stay restricted to lecturers and the school until exam
-                  time, answer keys remain server-side, and sign-ins are rate-limited.
+                  time, and answer keys stay protected and inaccessible to candidates.
                 </p>
               </div>
             </div>
@@ -667,10 +667,10 @@ export function AuthView({
                     className="w-full h-10 px-3 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-brand-600"
                   >
                     <option value="approval_required">
-                      Admin Approval Required (whitelist auto-approves)
+                      Admin Approval Required (pre-approved emails auto-approve)
                     </option>
                     <option value="roster_only">
-                      Roster Whitelist Only (strict pre-approved emails)
+                      Pre-Approved Roster Only (strict pre-approved emails)
                     </option>
                     <option value="open">
                       Open Join (join code or matching domain auto-approves)
@@ -709,8 +709,8 @@ export function AuthView({
                       ? recognizedSchool.joinPolicy === 'open'
                         ? `School domain recognized: ${recognizedSchool.institutionName} — your account will link automatically.`
                         : recognizedSchool.joinPolicy === 'roster_only'
-                          ? `School domain recognized: ${recognizedSchool.institutionName} — roster whitelist required to auto-link.`
-                          : `School domain recognized: ${recognizedSchool.institutionName} — your membership will await administrator approval unless whitelisted.`
+                          ? `School domain recognized: ${recognizedSchool.institutionName} — roster pre-approval required to auto-link.`
+                          : `School domain recognized: ${recognizedSchool.institutionName} — your membership will await administrator approval unless pre-approved.`
                       : `Recognized school domain: ${recognizedSchool.institutionName}`}
                   </span>
                 </div>

@@ -247,6 +247,7 @@ export interface QuestionResult {
   missingKeywords?: string[];
   relatabilityScore?: number;
   gradedByAi?: boolean;
+  pendingManualGrade?: boolean;
   manuallyOverridden?: boolean;
   overrideNote?: string;
   overriddenByName?: string;

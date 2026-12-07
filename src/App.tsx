@@ -117,7 +117,9 @@ function AcadexApp() {
       setGlobalError(null);
     } catch (err) {
       setGlobalError(
-        err instanceof ApiError ? err.message : 'Unable to load assessments from server.'
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load assessments right now. Please refresh or try again.'
       );
     } finally {
       setIsLoadingExams(false);
@@ -292,7 +294,9 @@ function AcadexApp() {
         setConflictingSession(err.activeSession);
       }
       setBriefingError(
-        err instanceof ApiError ? err.message : 'Unable to start exam session.'
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to start this assessment right now. Please try again.'
       );
     } finally {
       setIsStartingExam(false);
@@ -374,7 +378,7 @@ function AcadexApp() {
     if (!sessionIdToUse) {
       if (activeSession.examSnapshot.requiresEntryCode) {
         setSelectedExam(activeSession.examSnapshot);
-        setBriefingError('Please re-enter the exam entry code to resume this protected session.');
+        setBriefingError('Please re-enter the exam entry code to resume this assessment.');
         setRoute('briefing');
         return;
       }
@@ -598,6 +602,7 @@ function AcadexApp() {
         {route === 'briefing' && selectedExam && (
           <ExamBriefing
             exam={selectedExam}
+            currentUser={currentUser}
             initialCandidateName={candidateName || currentUser?.name || ''}
             institutionLevel={currentUser?.institutionLevel}
             errorMessage={briefingError}
@@ -613,20 +618,39 @@ function AcadexApp() {
           />
         )}
 
-        {route === 'review' && activeAttempt && (
-          <ExamReview
-            attempt={activeAttempt}
-            currentUser={currentUser}
-            gradingSystem={currentUser?.gradingSystem}
-            institutionLevel={currentUser?.institutionLevel}
-            onAttemptUpdated={(updated) => {
-              setActiveAttempt(updated);
-              setAttempts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-            }}
-            onBackToCatalog={() => setRoute('catalog')}
-            onRetake={handleRetake}
-          />
-        )}
+        {route === 'review' && activeAttempt && (() => {
+          const targetExam = exams.find((e) => e.id === activeAttempt.examId);
+          const attemptsOnExam = attempts.filter((a) => a.examId === activeAttempt.examId).length;
+          const isAuthorOrAdmin = Boolean(targetExam?.hasAnswerKey || currentUser?.role === 'institution');
+          const limitReached = Boolean(
+            targetExam &&
+              !isAuthorOrAdmin &&
+              typeof targetExam.maxAttempts === 'number' &&
+              targetExam.maxAttempts >= 1 &&
+              (targetExam.userAttemptsUsed ?? attemptsOnExam) >= targetExam.maxAttempts
+          );
+          const examClosed = Boolean(
+            targetExam &&
+              !isAuthorOrAdmin &&
+              targetExam.availableUntil &&
+              Date.now() > Date.parse(targetExam.availableUntil)
+          );
+          return (
+            <ExamReview
+              attempt={activeAttempt}
+              currentUser={currentUser}
+              canRetake={Boolean(targetExam && !limitReached && !examClosed)}
+              gradingSystem={currentUser?.gradingSystem}
+              institutionLevel={currentUser?.institutionLevel}
+              onAttemptUpdated={(updated) => {
+                setActiveAttempt(updated);
+                setAttempts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+              }}
+              onBackToCatalog={() => setRoute('catalog')}
+              onRetake={handleRetake}
+            />
+          );
+        })()}
 
         {route === 'results' && (
           <ResultsHistory

@@ -48,6 +48,18 @@ export class ApiError extends Error {
   }
 }
 
+function getFriendlyHttpFallback(status: number): string {
+  if (status === 400) return 'Please check your details and try again.';
+  if (status === 401) return 'Please sign in to continue.';
+  if (status === 403) return 'You do not have permission to perform this action.';
+  if (status === 404) return 'The requested item could not be found.';
+  if (status === 408) return 'This took longer than expected. Please try again.';
+  if (status === 413) return 'This file or submission is too large. Please reduce the size and try again.';
+  if (status === 429) return 'Too many attempts. Please wait a moment and try again.';
+  if (status >= 500) return 'Something unexpected went wrong. Please try again in a moment.';
+  return 'Unable to complete that request. Please try again.';
+}
+
 async function requestJson<T>(
   url: string,
   options: RequestInit = {},
@@ -74,12 +86,14 @@ async function requestJson<T>(
     });
 
     const contentType = response.headers.get('content-type') || '';
-    const data = contentType.includes('application/json') ? await response.json() : null;
+    const data = contentType.includes('application/json')
+      ? await response.json().catch(() => null)
+      : null;
 
     if (!response.ok) {
       const message =
         (data && typeof data.error === 'string' && data.error) ||
-        `Request failed with status ${response.status}.`;
+        getFriendlyHttpFallback(response.status);
       const retryAfter =
         data && typeof data.retryAfterSeconds === 'number'
           ? data.retryAfterSeconds
@@ -98,10 +112,13 @@ async function requestJson<T>(
       throw err;
     }
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('The request timed out. Please check your connection and try again.', 408);
+      throw new ApiError(
+        'This took longer than expected. Please check your connection and try again.',
+        408
+      );
     }
     throw new ApiError(
-      'Unable to reach the Acadex server. Please check your connection and try again.',
+      'Unable to connect right now. Please check your internet connection and try again.',
       0
     );
   } finally {

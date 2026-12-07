@@ -90,9 +90,15 @@ export function ExamCatalog({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const canAuthor = currentUser?.role === 'teacher' || currentUser?.role === 'institution';
+  const isAdmin = currentUser?.role === 'institution';
+  const isLecturer = currentUser?.role === 'teacher';
   const tierLevel = currentUser?.institutionLevel;
   const tierProfile = getInstitutionProfile(tierLevel);
   const hasInstitutionContext = Boolean(currentUser?.institutionId && tierLevel);
+
+  const authoredCount = useMemo(() => {
+    return exams.filter((e) => e.isCustom && e.hasAnswerKey).length;
+  }, [exams]);
 
   const displayRoleLabel = useMemo(() => {
     if (!currentUser) return '';
@@ -171,7 +177,7 @@ export function ExamCatalog({
         message:
           err instanceof ApiError || err instanceof Error
             ? err.message
-            : 'Unable to parse assessment file.',
+            : 'Unable to read this assessment file. Please choose a valid exported file.',
       });
     }
   };
@@ -315,32 +321,50 @@ export function ExamCatalog({
             )}
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance">
-            Focused assessments with instant grading
+            {isAdmin
+              ? 'Institution Assessment & Oversight'
+              : isLecturer
+                ? 'Educator Assessment Studio'
+                : 'Focused assessments with instant grading'}
           </h1>
           <p className="text-base text-slate-600 leading-relaxed">
-            {hasInstitutionContext
-              ? `Select a ${tierProfile.assessmentSingular.toLowerCase()} or practice quiz below, review items with keyboard navigation, and inspect mastery upon completion.`
-              : 'Select a timed examination or practice quiz below, review questions with keyboard navigation, and inspect topic mastery upon completion.'}
+            {isAdmin
+              ? `Author ${tierProfile.assessmentPlural.toLowerCase()}, manage entry code release windows, and oversee institution-wide grading.`
+              : isLecturer
+                ? `Create timed ${tierProfile.assessmentPlural.toLowerCase()} and practice quizzes, control entry release windows, and moderate candidate submissions.`
+                : hasInstitutionContext
+                  ? `Select a ${tierProfile.assessmentSingular.toLowerCase()} or practice quiz below, review items with keyboard navigation, and inspect mastery upon completion.`
+                  : 'Select a timed examination or practice quiz below, review questions with keyboard navigation, and inspect topic mastery upon completion.'}
           </p>
         </div>
 
         <div className="grid grid-cols-3 gap-6 sm:gap-8 shrink-0 pt-2 lg:pt-0">
           <div>
-            <div className="text-xs text-slate-500">Available</div>
+            <div className="text-xs text-slate-500">
+              {isAdmin || isLecturer ? 'Catalog' : 'Available'}
+            </div>
             <div className="mt-1 text-2xl font-bold text-slate-900 font-mono tabular-nums">
               {exams.length}
             </div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Completed</div>
+            <div className="text-xs text-slate-500">
+              {isAdmin ? 'Submissions' : isLecturer ? 'My Authored' : 'Completed'}
+            </div>
             <div className="mt-1 text-2xl font-bold text-slate-900 font-mono tabular-nums">
-              {attempts.length}
+              {isLecturer ? authoredCount : attempts.length}
             </div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Avg. Score</div>
+            <div className="text-xs text-slate-500">
+              {isAdmin ? 'School Avg.' : isLecturer ? 'Submissions' : 'Avg. Score'}
+            </div>
             <div className="mt-1 text-2xl font-bold text-slate-900 font-mono tabular-nums">
-              {averageScore !== null ? `${averageScore}%` : '—'}
+              {isLecturer
+                ? attempts.length
+                : averageScore !== null
+                  ? `${averageScore}%`
+                  : '—'}
             </div>
           </div>
         </div>
@@ -519,7 +543,7 @@ export function ExamCatalog({
             const stats = attemptStatsByExam.get(exam.id);
             const canManageThisExam = Boolean(exam.isCustom && exam.hasAnswerKey);
             const canViewAnalytics = Boolean(
-              canManageThisExam || (canAuthor && !exam.isCustom)
+              canManageThisExam || (isAdmin && !exam.isCustom)
             );
             const nowMs = Date.now();
             const opensMs = exam.availableFrom ? Date.parse(exam.availableFrom) : NaN;
@@ -898,13 +922,24 @@ export function ExamCatalog({
                     )}
                     <span aria-hidden="true">·</span>
                     <span>{exam.passingScore}% pass</span>
-                    {stats && stats.bestScore !== null && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="text-slate-700 font-medium">
-                          Best {stats.bestScore}%
-                        </span>
-                      </>
+                    {stats && (
+                      canManageThisExam || isAdmin ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-slate-700 font-medium">
+                            {stats.count} submission{stats.count === 1 ? '' : 's'}
+                          </span>
+                        </>
+                      ) : (
+                        stats.bestScore !== null && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-700 font-medium">
+                              Best {stats.bestScore}%
+                            </span>
+                          </>
+                        )
+                      )
                     )}
                   </div>
 
@@ -925,7 +960,9 @@ export function ExamCatalog({
                               : isNotOpenYet
                                 ? 'Scheduled'
                                 : 'Limit Reached'
-                        : 'Start'}
+                        : isAdmin || canManageThisExam
+                          ? 'Preview'
+                          : 'Start'}
                     </span>
                     {!isBlockedForCandidate && <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
                   </button>

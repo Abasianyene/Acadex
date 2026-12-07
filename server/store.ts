@@ -413,7 +413,7 @@ export function toPublicUser(user: StoredUser): UserAccount {
     accountCategory: user.accountCategory,
     institutionId: inst?.id,
     institutionName: inst?.name,
-    institutionCode: inst?.code,
+    institutionCode: user.role === 'institution' ? inst?.code : undefined,
     institutionLevel: inst?.level,
     membershipStatus: user.institutionId ? user.membershipStatus : 'approved',
     studentRegNo: user.studentRegNo,
@@ -1022,6 +1022,8 @@ export function canUserAccessExam(exam: Exam, user: StoredUser | null): boolean 
   if (exam.createdById === user.id) return true;
   if (user.institutionId !== exam.institutionId) return false;
   if (user.role === 'institution') return true;
+  // Peer teachers should not take or browse another lecturer's private institution assessments
+  if (user.role === 'teacher') return false;
   return user.membershipStatus === 'approved';
 }
 
@@ -1345,7 +1347,7 @@ export function validateAndBuildExam(
   existingExam?: Exam
 ): { exam?: Exam; entryCode?: string; error?: string } {
   if (!input || typeof input !== 'object') {
-    return { error: 'Invalid assessment payload.' };
+    return { error: 'Please check the assessment details and try again.' };
   }
   const raw = input as Record<string, unknown>;
   const title = sanitizeString(raw.title, 160);
@@ -1387,7 +1389,7 @@ export function validateAndBuildExam(
         : 'single';
 
     const prompt = sanitizeString(qObj.prompt, 1200);
-    if (!prompt) return { error: `Question ${i + 1} requires a prompt.` };
+    if (!prompt) return { error: `Question ${i + 1} needs a question prompt.` };
 
     const topic = sanitizeString(qObj.topic, 80) || 'General';
     const explanation = sanitizeString(qObj.explanation, 1000);
@@ -1401,7 +1403,7 @@ export function validateAndBuildExam(
       const modelAnswer = sanitizeString(qObj.modelAnswer, 3000);
       if (!modelAnswer) {
         return {
-          error: `Question ${i + 1} (Theory) requires a lecturer reference answer for AI grading.`,
+          error: `Question ${i + 1} (Theory) needs a reference answer for marking.`,
         };
       }
       const keywordsRaw = Array.isArray(qObj.expectedKeywords) ? qObj.expectedKeywords : [];
@@ -1694,7 +1696,7 @@ export function updateServerSessionProgress(params: {
 }): { ok: true; session: ServerExamSession } | { ok: false; status: number; error: string } {
   const { session } = params;
   if (session.status !== 'active') {
-    return { ok: false, status: 400, error: 'Assessment session is no longer active.' };
+    return { ok: false, status: 400, error: 'This assessment sitting has ended.' };
   }
   const now = Date.now();
   if (now > session.expiresAtMs + 90 * 1000) {
@@ -1898,6 +1900,7 @@ export function sanitizeAttemptForViewer(
   if (published) {
     return {
       ...attempt,
+      tabSwitchCount: undefined,
       resultReleaseMode: attempt.resultReleaseMode ?? exam?.resultReleaseMode ?? 'immediate',
       resultsPublished: true,
       resultsHidden: false,
@@ -1906,6 +1909,7 @@ export function sanitizeAttemptForViewer(
 
   return {
     ...attempt,
+    tabSwitchCount: undefined,
     resultReleaseMode: 'after_review',
     resultsPublished: false,
     resultsHidden: true,
@@ -1952,22 +1956,51 @@ export async function gradeAndStoreSubmission(params: {
   }
 
   const results: QuestionResult[] = await Promise.all(
-    orderedQuestions.map((question) => {
+    orderedQuestions.map(async (question) => {
       const selected = Array.isArray(answers[question.id]) ? answers[question.id] : [];
       const textAns = typeof textAnswers[question.id] === 'string' ? textAnswers[question.id] : '';
       const isFlagged = flaggedSet.has(question.id);
 
       if (question.type === 'theory') {
-        return evaluateTheoryQuestionWithAi({
-          question,
-          studentAnswer: textAns,
-          flagged: isFlagged,
-        });
+        try {
+          return await evaluateTheoryQuestionWithAi({
+            question,
+            studentAnswer: textAns,
+            flagged: isFlagged,
+          });
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : 'AI grading service unavailable.';
+          console.warn('Theory AI grading skipped at submission; queued for manual grading:', reason);
+          const trimmedStudent = textAns.trim().slice(0, 3000);
+          const modelAnswer =
+            (question.modelAnswer ?? '').trim() || (question.acceptedAnswers ?? []).join('; ');
+          const expectedKeywords = (question.expectedKeywords ?? [])
+            .map((kw) => kw.trim())
+            .filter(Boolean);
+
+          return {
+            questionId: question.id,
+            selectedOptionIds: [],
+            textAnswer: trimmedStudent,
+            correctOptionIds: [],
+            modelAnswer,
+            aiFeedback: trimmedStudent
+              ? 'Your written answer has been saved and is awaiting grading by your lecturer.'
+              : 'No written response was submitted for this theory question.',
+            matchedKeywords: [],
+            missingKeywords: expectedKeywords,
+            gradedByAi: false,
+            pendingManualGrade: Boolean(trimmedStudent),
+            isCorrect: false,
+            partialCredit: false,
+            pointsEarned: 0,
+            maxPoints: question.points,
+            flagged: isFlagged,
+          };
+        }
       }
 
-      return Promise.resolve(
-        evaluateQuestionServer(question, selected, textAns, isFlagged)
-      );
+      return evaluateQuestionServer(question, selected, textAns, isFlagged);
     })
   );
 
@@ -2075,9 +2108,14 @@ export function listAttemptsForUser(user: StoredUser): ExamAttempt[] {
   return matched.map((attempt) => sanitizeAttemptForViewer(attempt, user));
 }
 
-export function deleteAttemptForUser(attemptId: string, user: StoredUser): boolean {
+export function deleteAttemptForUser(
+  attemptId: string,
+  user: StoredUser
+): { ok: boolean; status?: number; error?: string } {
   const index = attemptsStore.findIndex((item) => item.id === attemptId);
-  if (index === -1) return false;
+  if (index === -1) {
+    return { ok: false, status: 404, error: 'Result record not found or access denied.' };
+  }
   const attempt = attemptsStore[index];
   const isOwner = attempt.candidateId === user.id;
   const isInstitutionAdmin =
@@ -2085,10 +2123,31 @@ export function deleteAttemptForUser(attemptId: string, user: StoredUser): boole
     Boolean(user.institutionId) &&
     attempt.institutionId === user.institutionId;
 
-  if (!isOwner && !isInstitutionAdmin) return false;
+  if (!isOwner && !isInstitutionAdmin) {
+    return { ok: false, status: 404, error: 'Result record not found or access denied.' };
+  }
+
+  if (!isInstitutionAdmin && attempt.mode === 'exam') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Official timed examination records cannot be deleted by candidates.',
+    };
+  }
+
   attemptsStore.splice(index, 1);
   removeAttemptDb(attemptId);
-  return true;
+  if (isInstitutionAdmin && attempt.institutionId) {
+    recordAuditLog({
+      institutionId: attempt.institutionId,
+      actor: user,
+      action: 'ATTEMPT_DELETED',
+      targetType: 'attempt',
+      targetId: attempt.id,
+      details: `Removed submission record for ${attempt.candidateName} on "${attempt.examTitle}".`,
+    });
+  }
+  return { ok: true };
 }
 
 export function overrideAttemptQuestionGrade(params: {
@@ -2120,7 +2179,7 @@ export function overrideAttemptQuestionGrade(params: {
 
   const qResult = attempt.results.find((r) => r.questionId === questionId);
   if (!qResult) {
-    return { status: 404, error: 'Question result not found on this submission.' };
+    return { status: 404, error: 'We could not find that question in this submission.' };
   }
 
   if (!Number.isFinite(pointsEarned) || pointsEarned < 0 || pointsEarned > qResult.maxPoints) {
@@ -2134,6 +2193,7 @@ export function overrideAttemptQuestionGrade(params: {
   qResult.pointsEarned = cleanPoints;
   qResult.isCorrect = cleanPoints >= qResult.maxPoints * 0.9;
   qResult.partialCredit = !qResult.isCorrect && cleanPoints > 0;
+  qResult.pendingManualGrade = false;
   qResult.manuallyOverridden = true;
   qResult.overrideNote = sanitizeString(overrideNote, 400) || undefined;
   qResult.overriddenByName = user.name;
@@ -2154,6 +2214,9 @@ export function overrideAttemptQuestionGrade(params: {
   attempt.scorePercentage = totalMax > 0 ? Math.round((attempt.pointsEarned / totalMax) * 100) : 0;
   attempt.passed = attempt.scorePercentage >= attempt.passingScore;
 
+  const qIdx = attempt.questionSnapshot.findIndex((q) => q.id === questionId);
+  const questionNumberLabel = qIdx >= 0 ? `Question ${qIdx + 1}` : 'Question';
+
   persistAttempt(attempt);
   recordAuditLog({
     institutionId: attempt.institutionId,
@@ -2161,7 +2224,7 @@ export function overrideAttemptQuestionGrade(params: {
     action: 'GRADE_OVERRIDE',
     targetType: 'attempt',
     targetId: attempt.id,
-    details: `Adjusted Q${questionId} on "${attempt.examTitle}" for ${attempt.candidateName} to ${cleanPoints}/${qResult.maxPoints} pts (new total ${attempt.scorePercentage}%).`,
+    details: `Adjusted ${questionNumberLabel} on "${attempt.examTitle}" for ${attempt.candidateName} to ${cleanPoints}/${qResult.maxPoints} pts (new total ${attempt.scorePercentage}%).`,
   });
 
   return { attempt: sanitizeAttemptForViewer(attempt, user) };
@@ -2192,7 +2255,7 @@ export function getExamAnalyticsReport(
 
   const relevantAttempts = attemptsStore.filter((attempt) => {
     if (attempt.examId !== exam.id) return false;
-    if (user.institutionId && attempt.institutionId) {
+    if (isInstAdmin) {
       return attempt.institutionId === user.institutionId;
     }
     return isAuthor ? true : attempt.lecturerId === user.id || attempt.candidateId === user.id;
@@ -2364,7 +2427,7 @@ export function validateAndBuildGradingSystem(input: unknown): {
   error?: string;
 } {
   if (!input || typeof input !== 'object') {
-    return { error: 'Invalid grading system payload.' };
+    return { error: 'Please check the grading system details and try again.' };
   }
   const raw = input as Record<string, unknown>;
   const name = sanitizeString(raw.name, 80);

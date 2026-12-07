@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Clock,
   Flag,
   Pencil,
   Printer,
@@ -16,6 +17,7 @@ import { computeTopicMastery, formatDurationCompact } from '../utils/storage';
 interface ExamReviewProps {
   attempt: ExamAttempt;
   currentUser?: UserAccount | null;
+  canRetake?: boolean;
   gradingSystem?: CustomGradingSystem;
   institutionLevel?: InstitutionLevel;
   onAttemptUpdated?: (attempt: ExamAttempt) => void;
@@ -28,6 +30,7 @@ type ReviewFilter = 'all' | 'incorrect' | 'flagged';
 export function ExamReview({
   attempt,
   currentUser,
+  canRetake = true,
   gradingSystem,
   institutionLevel,
   onAttemptUpdated,
@@ -41,10 +44,22 @@ export function ExamReview({
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const [isSavingOverride, setIsSavingOverride] = useState(false);
 
+  const isStaffViewer = Boolean(
+    currentUser && (currentUser.role === 'teacher' || currentUser.role === 'institution')
+  );
+  const isReviewingOtherCandidate = Boolean(
+    currentUser && attempt.candidateId && currentUser.id !== attempt.candidateId
+  );
+  const showRetakeAction = Boolean(
+    canRetake && currentUser?.role !== 'institution' && !isReviewingOtherCandidate
+  );
+  const responsePossessive =
+    isReviewingOtherCandidate || currentUser?.role === 'institution' ? 'Candidate' : 'Your';
+
   const canModerate = Boolean(
     currentUser &&
       onAttemptUpdated &&
-      (currentUser.role === 'teacher' || currentUser.role === 'institution') &&
+      isStaffViewer &&
       (attempt.lecturerId === currentUser.id ||
         (currentUser.role === 'institution' &&
           Boolean(currentUser.institutionId) &&
@@ -209,14 +224,16 @@ export function ExamReview({
             <span>Print Report</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onRetake(attempt.examId)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Retake Assessment</span>
-          </button>
+          {showRetakeAction && (
+            <button
+              type="button"
+              onClick={() => onRetake(attempt.examId)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Retake Assessment</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -229,7 +246,7 @@ export function ExamReview({
               <span>{attempt.candidateName}</span>
               <span aria-hidden="true">·</span>
               <span>{new Date(attempt.completedAt).toLocaleString()}</span>
-              {typeof attempt.tabSwitchCount === 'number' && (
+              {isStaffViewer && typeof attempt.tabSwitchCount === 'number' && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
@@ -412,15 +429,22 @@ export function ExamReview({
                         className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
                           result.isCorrect
                             ? 'text-emerald-700'
-                            : result.partialCredit
+                            : result.pendingManualGrade && !result.manuallyOverridden
                               ? 'text-amber-700'
-                              : 'text-red-700'
+                              : result.partialCredit
+                                ? 'text-amber-700'
+                                : 'text-red-700'
                         }`}
                       >
                         {result.isCorrect ? (
                           <>
                             <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
                             <span>Correct</span>
+                          </>
+                        ) : result.pendingManualGrade && !result.manuallyOverridden ? (
+                          <>
+                            <Clock className="w-4 h-4" aria-hidden="true" />
+                            <span>Pending Grading</span>
                           </>
                         ) : (
                           <>
@@ -441,7 +465,13 @@ export function ExamReview({
                           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors print:hidden"
                         >
                           <Pencil className="w-3 h-3" aria-hidden="true" />
-                          <span>{editingQuestionId === question.id ? 'Close' : 'Adjust Mark'}</span>
+                          <span>
+                            {editingQuestionId === question.id
+                              ? 'Close'
+                              : result.pendingManualGrade && !result.manuallyOverridden
+                                ? 'Grade Answer'
+                                : 'Adjust Mark'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -464,13 +494,15 @@ export function ExamReview({
                           className={`p-3.5 rounded-lg border ${
                             result.isCorrect
                               ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
-                              : result.partialCredit
-                                ? 'border-amber-300 bg-amber-50/70 text-amber-950'
-                                : 'border-red-300 bg-red-50/70 text-red-950'
+                              : result.pendingManualGrade && !result.manuallyOverridden
+                                ? 'border-amber-300 bg-amber-50/60 text-slate-900'
+                                : result.partialCredit
+                                  ? 'border-amber-300 bg-amber-50/70 text-amber-950'
+                                  : 'border-red-300 bg-red-50/70 text-red-950'
                           }`}
                         >
                           <div className="text-xs font-semibold opacity-75 mb-1">
-                            Your Written Response
+                            {responsePossessive} Written Response
                           </div>
                           <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap">
                             {result.textAnswer?.trim() ? result.textAnswer : '(No response)'}
@@ -490,7 +522,11 @@ export function ExamReview({
                         <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold text-slate-900">
-                              AI Theory Evaluation
+                              {result.gradedByAi
+                                ? 'AI Theory Evaluation'
+                                : result.pendingManualGrade && !result.manuallyOverridden
+                                  ? 'Manual Grading Pending'
+                                  : 'Theory Evaluation'}
                             </span>
                             {typeof result.relatabilityScore === 'number' && (
                               <span className="font-mono font-semibold text-brand-700 tabular-nums">
@@ -554,7 +590,9 @@ export function ExamReview({
                             : 'border-red-300 bg-red-50/70 text-red-950'
                         }`}
                       >
-                        <div className="text-xs font-semibold opacity-75 mb-1">Your Answer</div>
+                        <div className="text-xs font-semibold opacity-75 mb-1">
+                          {responsePossessive} Answer
+                        </div>
                         <div className="font-mono">
                           {result.textAnswer?.trim() ? result.textAnswer : '(No response)'}
                         </div>
@@ -578,13 +616,13 @@ export function ExamReview({
                         let annotation = '';
                         if (isCorrectOption && wasSelected) {
                           rowClass = 'border-emerald-300 bg-emerald-50/70 text-emerald-950';
-                          annotation = 'Your answer · Correct';
+                          annotation = `${responsePossessive} answer · Correct`;
                         } else if (isCorrectOption) {
                           rowClass = 'border-emerald-300 bg-emerald-50/40 text-emerald-950';
                           annotation = 'Correct answer';
                         } else if (wasSelected) {
                           rowClass = 'border-red-300 bg-red-50/70 text-red-950';
-                          annotation = 'Your answer';
+                          annotation = `${responsePossessive} answer`;
                         }
 
                         return (

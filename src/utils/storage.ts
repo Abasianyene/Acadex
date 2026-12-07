@@ -135,9 +135,14 @@ export function exportExamAsJson(exam: Exam): void {
 
 export function parseImportedExamsJson(rawText: string): Exam[] {
   if (rawText.length > 262144) {
-    throw new Error('File exceeds maximum allowed size (256 KB).');
+    throw new Error('This file is too large to import. Please choose a smaller file.');
   }
-  const parsed = JSON.parse(rawText);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('We could not read this file. Please choose a valid exported assessment file.');
+  }
   const candidates = Array.isArray(parsed) ? parsed : [parsed];
 
   const validExams: Exam[] = [];
@@ -150,7 +155,9 @@ export function parseImportedExamsJson(rawText: string): Exam[] {
       !Array.isArray(item.questions) ||
       item.questions.length === 0
     ) {
-      throw new Error('Invalid assessment JSON format: missing title or questions.');
+      throw new Error(
+        'This file does not appear to be a valid assessment export. Make sure it includes a title and questions.'
+      );
     }
 
     const sanitizedQuestions: Question[] = item.questions.map((q: Partial<Question>, idx: number) => {
@@ -241,7 +248,11 @@ function escapeCsvCell(value: string | number): string {
   return str;
 }
 
-export function exportAttemptsAsCsv(attempts: ExamAttempt[]): void {
+export function exportAttemptsAsCsv(
+  attempts: ExamAttempt[],
+  options?: { includeProctoring?: boolean }
+): void {
+  const includeProctoring = Boolean(options?.includeProctoring);
   const headers = [
     'Assessment',
     'Subject',
@@ -255,7 +266,7 @@ export function exportAttemptsAsCsv(attempts: ExamAttempt[]): void {
     'Total Questions',
     'Duration (s)',
     'Outcome',
-    'Tab Switches',
+    ...(includeProctoring ? ['Tab Switches'] : []),
   ];
 
   const rows = attempts.map((a) => [
@@ -264,14 +275,14 @@ export function exportAttemptsAsCsv(attempts: ExamAttempt[]): void {
     a.mode === 'exam' ? 'Timed Exam' : 'Practice Quiz',
     a.candidateName,
     a.completedAt,
-    a.scorePercentage,
-    a.pointsEarned,
-    a.maxPoints,
-    a.correctCount,
+    a.resultsHidden ? 'Pending Review' : a.scorePercentage,
+    a.resultsHidden ? '—' : a.pointsEarned,
+    a.resultsHidden ? '—' : a.maxPoints,
+    a.resultsHidden ? '—' : a.correctCount,
     a.totalQuestions,
     a.durationSecondsUsed,
-    a.passed ? 'Passed' : 'Did Not Pass',
-    a.tabSwitchCount ?? 0,
+    a.resultsHidden ? 'Pending Review' : a.passed ? 'Passed' : 'Did Not Pass',
+    ...(includeProctoring ? [a.tabSwitchCount ?? 0] : []),
   ]);
 
   const csv = [headers, ...rows]
