@@ -123,8 +123,8 @@ export function TopBar({
                 setMobileMenuOpen(false);
                 onOpenSecurity();
               }}
-              title="Password & Recovery Key"
-              aria-label="Password and Recovery Key"
+              title="Password & Security"
+              aria-label="Password and Security"
               className="hidden md:inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
               <KeyRound className="w-3.5 h-3.5 text-brand-700" aria-hidden="true" />
@@ -254,7 +254,7 @@ export function TopBar({
                   className="w-full min-h-[44px] px-3 rounded-lg flex items-center gap-2 text-sm text-slate-700 hover:bg-slate-50 transition-colors"
                 >
                   <KeyRound className="w-4 h-4 text-brand-700" aria-hidden="true" />
-                  <span>Password &amp; Recovery Key</span>
+                  <span>Password &amp; Security</span>
                 </button>
               )}
 

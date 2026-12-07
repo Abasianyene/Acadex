@@ -18,7 +18,7 @@ import type {
   InstitutionCompilationReport,
   UserAccount,
 } from '../types/exam';
-import { ApiError, fetchInstitutionCompilation } from '../utils/api';
+import { ApiError, fetchInstitutionCompilation, publishExamResultsApi } from '../utils/api';
 import {
   evaluateWithGradingSystem,
   formatGradingScaleSummary,
@@ -49,8 +49,11 @@ export function ResultCompilationPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lecturerFilter, setLecturerFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'exam' | 'ca'>('all');
+  const [selectedTerm, setSelectedTerm] = useState<string>('all');
+  const [selectedClass, setSelectedClass] = useState<string>('all');
   const [standingFilter, setStandingFilter] = useState<'all' | 'passed_all' | 'has_fail'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [publishingExamId, setPublishingExamId] = useState<string | null>(null);
   const [showGradingEditor, setShowGradingEditor] = useState(false);
   const [analyticsExam, setAnalyticsExam] = useState<{ id: string; title: string } | null>(null);
   const [reportCardStudent, setReportCardStudent] = useState<CompiledStudentRow | null>(null);
@@ -62,7 +65,11 @@ export function ResultCompilationPanel({
   const scaleSummary = formatGradingScaleSummary(activeGradingSystem);
 
   const loadCompilation = useCallback(
-    async (activePolicy: CompilationScorePolicy) => {
+    async (
+      activePolicy: CompilationScorePolicy,
+      termFilter = selectedTerm,
+      classFilter = selectedClass
+    ) => {
       if (!currentUser.institutionId) {
         setReport(null);
         return;
@@ -70,7 +77,10 @@ export function ResultCompilationPanel({
       setIsLoading(true);
       setErrorMessage(null);
       try {
-        const data = await fetchInstitutionCompilation(activePolicy);
+        const data = await fetchInstitutionCompilation(activePolicy, {
+          term: termFilter,
+          classLevel: classFilter,
+        });
         setReport(data);
       } catch (err) {
         setErrorMessage(
@@ -80,12 +90,27 @@ export function ResultCompilationPanel({
         setIsLoading(false);
       }
     },
-    [currentUser.institutionId]
+    [currentUser.institutionId, selectedTerm, selectedClass]
   );
 
   useEffect(() => {
-    loadCompilation(policy);
-  }, [loadCompilation, policy]);
+    loadCompilation(policy, selectedTerm, selectedClass);
+  }, [loadCompilation, policy, selectedTerm, selectedClass]);
+
+  const handleTogglePublishResults = async (examId: string, nextPublished: boolean) => {
+    setErrorMessage(null);
+    setPublishingExamId(examId);
+    try {
+      await publishExamResultsApi(examId, nextPublished);
+      await loadCompilation(policy, selectedTerm, selectedClass);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to update result publish status.'
+      );
+    } finally {
+      setPublishingExamId(null);
+    }
+  };
 
   const hasCaExams = useMemo(() => {
     return Boolean(report?.exams.some((ex) => ex.assessmentCategory === 'ca'));
@@ -106,7 +131,10 @@ export function ResultCompilationPanel({
     const q = searchQuery.trim().toLowerCase();
     const isSubFiltered = lecturerFilter !== 'all' || categoryFilter !== 'all';
 
-    const examUnitsById = new Map(visibleExams.map((ex) => [ex.examId, ex.creditUnits || 3]));
+    const visibleExamById = new Map(visibleExams.map((ex) => [ex.examId, ex]));
+    const combineBySubject = report.combineCaAndExamBySubject;
+    const caWeight = report.caWeightPercent ?? 30;
+    const examWeight = report.examWeightPercent ?? 70;
 
     const computedRows = report.students
       .map((student) => {
@@ -127,17 +155,74 @@ export function ResultCompilationPanel({
         const totalPointsEarned =
           Math.round(cells.reduce((sum, c) => sum + c.pointsEarned, 0) * 10) / 10;
         const totalMaxPoints = cells.reduce((sum, c) => sum + c.maxPoints, 0);
-        const compiledAverage = Math.round(
-          cells.reduce((sum, c) => sum + c.scorePercentage, 0) / examsTaken
-        );
 
+        let compiledAverage = 0;
         let totalCreditUnits = 0;
         let totalGradePoints = 0;
-        for (const cell of cells) {
-          const units = examUnitsById.get(cell.examId) ?? 3;
-          totalCreditUnits += units;
-          totalGradePoints += cell.gradePoint * units;
+
+        if (combineBySubject) {
+          const subjectBuckets = new Map<
+            string,
+            { caScores: number[]; examScores: number[]; maxUnits: number }
+          >();
+          for (const cell of cells) {
+            const meta = visibleExamById.get(cell.examId);
+            const key = (meta?.courseCode || meta?.subject || cell.examId).trim().toLowerCase();
+            const bucket = subjectBuckets.get(key) ?? {
+              caScores: [],
+              examScores: [],
+              maxUnits: meta?.creditUnits ?? 3,
+            };
+            bucket.maxUnits = Math.max(bucket.maxUnits, meta?.creditUnits ?? 3);
+            if (meta?.assessmentCategory === 'ca') {
+              bucket.caScores.push(cell.scorePercentage);
+            } else {
+              bucket.examScores.push(cell.scorePercentage);
+            }
+            subjectBuckets.set(key, bucket);
+          }
+
+          const subjectFinals: number[] = [];
+          for (const bucket of subjectBuckets.values()) {
+            const caAvg =
+              bucket.caScores.length > 0
+                ? bucket.caScores.reduce((s, v) => s + v, 0) / bucket.caScores.length
+                : null;
+            const examAvg =
+              bucket.examScores.length > 0
+                ? bucket.examScores.reduce((s, v) => s + v, 0) / bucket.examScores.length
+                : null;
+
+            let subjectScore = 0;
+            if (caAvg !== null && examAvg !== null) {
+              subjectScore = Math.round((caAvg * caWeight + examAvg * examWeight) / 100);
+            } else if (examAvg !== null) {
+              subjectScore = Math.round(examAvg);
+            } else if (caAvg !== null) {
+              subjectScore = Math.round(caAvg);
+            }
+
+            subjectFinals.push(subjectScore);
+            const subjGrade = evaluateWithGradingSystem(subjectScore, activeGradingSystem, level);
+            totalCreditUnits += bucket.maxUnits;
+            totalGradePoints += subjGrade.gradePoint * bucket.maxUnits;
+          }
+
+          compiledAverage =
+            subjectFinals.length > 0
+              ? Math.round(subjectFinals.reduce((s, v) => s + v, 0) / subjectFinals.length)
+              : 0;
+        } else {
+          compiledAverage = Math.round(
+            cells.reduce((sum, c) => sum + c.scorePercentage, 0) / examsTaken
+          );
+          for (const cell of cells) {
+            const units = visibleExamById.get(cell.examId)?.creditUnits ?? 3;
+            totalCreditUnits += units;
+            totalGradePoints += cell.gradePoint * units;
+          }
         }
+
         const gpa =
           totalCreditUnits > 0
             ? Math.round((totalGradePoints / totalCreditUnits) * 100) / 100
@@ -170,7 +255,9 @@ export function ResultCompilationPanel({
         if (!q) return true;
         return (
           row.candidateName.toLowerCase().includes(q) ||
-          (row.candidateEmail?.toLowerCase().includes(q) ?? false)
+          (row.candidateEmail?.toLowerCase().includes(q) ?? false) ||
+          (row.candidateRegNo?.toLowerCase().includes(q) ?? false) ||
+          (row.candidateClass?.toLowerCase().includes(q) ?? false)
         );
       });
 
@@ -259,7 +346,12 @@ export function ResultCompilationPanel({
                   report?.institutionName || currentUser.institutionName
                 }.`}
           </p>
-          <p className="text-[11px] font-medium text-brand-700">{scaleSummary}</p>
+          <p className="text-[11px] font-medium text-brand-700">
+            {scaleSummary}
+            {report?.combineCaAndExamBySubject
+              ? ` · Subject Weighting: ${report.caWeightPercent}% CA + ${report.examWeightPercent}% Exam`
+              : ''}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -327,6 +419,8 @@ export function ResultCompilationPanel({
                     exams: visibleExams,
                     students: visibleStudents,
                     policy,
+                    selectedTerm: selectedTerm !== 'all' ? selectedTerm : undefined,
+                    selectedClass: selectedClass !== 'all' ? selectedClass : undefined,
                   })
                 }
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
@@ -533,6 +627,38 @@ export function ResultCompilationPanel({
                   </select>
                 )}
 
+                {report.availableTerms.length > 0 && (
+                  <select
+                    aria-label={`Filter by ${tierProfile.termFieldLabel.toLowerCase()}`}
+                    value={selectedTerm}
+                    onChange={(e) => setSelectedTerm(e.target.value)}
+                    className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600"
+                  >
+                    <option value="all">All {tierProfile.termFieldLabel}s</option>
+                    {report.availableTerms.map((termOpt) => (
+                      <option key={termOpt} value={termOpt}>
+                        {termOpt}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {report.availableClasses.length > 0 && (
+                  <select
+                    aria-label={`Filter by ${tierProfile.classFieldLabel.toLowerCase()}`}
+                    value={selectedClass}
+                    onChange={(e) => setSelectedClass(e.target.value)}
+                    className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600"
+                  >
+                    <option value="all">All {tierProfile.classFieldLabel}es</option>
+                    {report.availableClasses.map((classOpt) => (
+                      <option key={classOpt} value={classOpt}>
+                        {classOpt}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 <select
                   aria-label="Filter by standing"
                   value={standingFilter}
@@ -556,8 +682,8 @@ export function ResultCompilationPanel({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={`Search ${tierProfile.learnerSingular.toLowerCase()} name or email...`}
-                  aria-label={`Search ${tierProfile.learnerSingular.toLowerCase()} name or email`}
+                  placeholder={`Search name, reg no, or class...`}
+                  aria-label={`Search ${tierProfile.learnerSingular.toLowerCase()} name, reg no, or class`}
                   className="w-full h-9 pl-9 pr-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600"
                 />
               </div>
@@ -587,39 +713,71 @@ export function ResultCompilationPanel({
                         {activeGradingSystem.showClassPosition && (
                           <th className="py-3 px-4 text-center whitespace-nowrap">Pos.</th>
                         )}
-                        {visibleExams.map((ex) => (
-                          <th key={ex.examId} className="py-3 px-4 min-w-[175px]">
-                            <div className="flex items-start justify-between gap-1.5">
-                              <div className="min-w-0">
-                                <div className="text-slate-900 font-semibold truncate max-w-[175px]">
-                                  {ex.courseCode ? `${ex.courseCode} · ` : ''}
-                                  {ex.examTitle}
+                        {visibleExams.map((ex) => {
+                          const canTogglePublish =
+                            currentUser.role === 'institution' || ex.lecturerId === currentUser.id;
+                          const isPublished = ex.resultsPublished ?? true;
+                          return (
+                            <th key={ex.examId} className="py-3 px-4 min-w-[190px]">
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="min-w-0">
+                                  <div className="text-slate-900 font-semibold truncate max-w-[175px]">
+                                    {ex.courseCode ? `${ex.courseCode} · ` : ''}
+                                    {ex.examTitle}
+                                  </div>
+                                  <div className="text-[11px] font-normal text-slate-500 truncate max-w-[175px]">
+                                    {ex.lecturerName}
+                                    {activeGradingSystem.useGpa
+                                      ? ` · ${ex.creditUnits}u`
+                                      : ex.assessmentCategory === 'ca'
+                                        ? ' · CA'
+                                        : ''}
+                                    {ex.classLevel ? ` · ${ex.classLevel}` : ''}
+                                    {ex.averageScore !== null ? ` · Avg ${ex.averageScore}%` : ''}
+                                  </div>
+                                  {(ex.resultReleaseMode === 'after_review' || !isPublished) && (
+                                    <div className="mt-1 flex items-center gap-1.5 print:hidden">
+                                      <span
+                                        className={`text-[10px] font-semibold ${
+                                          isPublished ? 'text-emerald-700' : 'text-amber-700'
+                                        }`}
+                                      >
+                                        {isPublished ? 'Published' : 'Draft (Hidden)'}
+                                      </span>
+                                      {canTogglePublish && (
+                                        <button
+                                          type="button"
+                                          disabled={publishingExamId === ex.examId}
+                                          onClick={() =>
+                                            handleTogglePublishResults(ex.examId, !isPublished)
+                                          }
+                                          className="text-[10px] font-semibold text-brand-700 hover:text-brand-900 underline underline-offset-2 disabled:opacity-60"
+                                        >
+                                          {publishingExamId === ex.examId
+                                            ? 'Updating...'
+                                            : isPublished
+                                              ? 'Hold'
+                                              : 'Publish'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
-                                <div className="text-[11px] font-normal text-slate-500 truncate max-w-[175px]">
-                                  {ex.lecturerName}
-                                  {activeGradingSystem.useGpa
-                                    ? ` · ${ex.creditUnits}u`
-                                    : ex.assessmentCategory === 'ca'
-                                      ? ' · CA'
-                                      : ''}
-                                  {ex.classLevel ? ` · ${ex.classLevel}` : ''}
-                                  {ex.averageScore !== null ? ` · Avg ${ex.averageScore}%` : ''}
-                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAnalyticsExam({ id: ex.examId, title: ex.examTitle })
+                                  }
+                                  title={`Item analytics for ${ex.examTitle}`}
+                                  aria-label={`Item analytics for ${ex.examTitle}`}
+                                  className="p-1 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded transition-colors shrink-0 print:hidden"
+                                >
+                                  <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setAnalyticsExam({ id: ex.examId, title: ex.examTitle })
-                                }
-                                title={`Item analytics for ${ex.examTitle}`}
-                                aria-label={`Item analytics for ${ex.examTitle}`}
-                                className="p-1 text-slate-400 hover:text-brand-700 hover:bg-brand-50 rounded transition-colors shrink-0 print:hidden"
-                              >
-                                <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </th>
-                        ))}
+                            </th>
+                          );
+                        })}
                         <th className="py-3 px-4 text-right whitespace-nowrap">
                           {level === 'tertiary' ? 'Courses' : 'Subjects'}
                         </th>
@@ -667,6 +825,13 @@ export function ResultCompilationPanel({
                               <div className="font-semibold text-slate-900">
                                 {student.candidateName}
                               </div>
+                              {(student.candidateRegNo || student.candidateClass) && (
+                                <div className="text-[11px] font-mono text-slate-500">
+                                  {[student.candidateRegNo, student.candidateClass]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              )}
                               {student.candidateEmail && (
                                 <div className="text-xs text-slate-500">
                                   {student.candidateEmail}
@@ -819,6 +984,9 @@ export function ResultCompilationPanel({
         gradingSystem={activeGradingSystem}
         studentName={reportCardStudent.candidateName}
         studentEmail={reportCardStudent.candidateEmail}
+        studentRegNo={reportCardStudent.candidateRegNo}
+        studentClass={reportCardStudent.candidateClass}
+        termLabel={selectedTerm !== 'all' ? selectedTerm : undefined}
         rank={reportCardStudent.rank}
         showRank={activeGradingSystem.showClassPosition}
         rows={visibleExams

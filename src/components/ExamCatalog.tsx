@@ -46,6 +46,12 @@ interface ExamCatalogProps {
   onDeleteExam: (examId: string) => void;
   onImportExams: (exams: Exam[]) => Promise<void>;
   onRotateEntryCode?: (examId: string) => Promise<void>;
+  onToggleEntryRelease?: (
+    examId: string,
+    released: boolean,
+    windowMinutes?: number
+  ) => Promise<void>;
+  onPublishResults?: (examId: string, published: boolean) => Promise<void>;
   onCreateNew: () => void;
   onOpenAuth: () => void;
 }
@@ -63,6 +69,8 @@ export function ExamCatalog({
   onDeleteExam,
   onImportExams,
   onRotateEntryCode,
+  onToggleEntryRelease,
+  onPublishResults,
   onCreateNew,
   onOpenAuth,
 }: ExamCatalogProps) {
@@ -71,6 +79,9 @@ export function ExamCatalog({
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [copiedExamId, setCopiedExamId] = useState<string | null>(null);
   const [rotatingExamId, setRotatingExamId] = useState<string | null>(null);
+  const [togglingReleaseId, setTogglingReleaseId] = useState<string | null>(null);
+  const [togglingPublishId, setTogglingPublishId] = useState<string | null>(null);
+  const [releaseWindowByExam, setReleaseWindowByExam] = useState<Record<string, number>>({});
   const [analyticsExam, setAnalyticsExam] = useState<{ id: string; title: string } | null>(null);
   const [importStatus, setImportStatus] = useState<{
     type: 'success' | 'error';
@@ -112,15 +123,22 @@ export function ExamCatalog({
   }, [exams, modeFilter, subjectFilter, searchQuery]);
 
   const attemptStatsByExam = useMemo(() => {
-    const map = new Map<string, { count: number; bestScore: number }>();
+    const map = new Map<string, { count: number; bestScore: number | null }>();
     for (const attempt of attempts) {
       const current = map.get(attempt.examId);
+      const visibleScore = attempt.resultsHidden ? null : attempt.scorePercentage;
       if (!current) {
-        map.set(attempt.examId, { count: 1, bestScore: attempt.scorePercentage });
+        map.set(attempt.examId, { count: 1, bestScore: visibleScore });
       } else {
+        const nextBest =
+          visibleScore === null
+            ? current.bestScore
+            : current.bestScore === null
+              ? visibleScore
+              : Math.max(current.bestScore, visibleScore);
         map.set(attempt.examId, {
           count: current.count + 1,
-          bestScore: Math.max(current.bestScore, attempt.scorePercentage),
+          bestScore: nextBest,
         });
       }
     }
@@ -128,9 +146,10 @@ export function ExamCatalog({
   }, [attempts]);
 
   const averageScore = useMemo(() => {
-    if (attempts.length === 0) return null;
-    const total = attempts.reduce((sum, item) => sum + item.scorePercentage, 0);
-    return Math.round(total / attempts.length);
+    const visibleAttempts = attempts.filter((a) => !a.resultsHidden);
+    if (visibleAttempts.length === 0) return null;
+    const total = visibleAttempts.reduce((sum, item) => sum + item.scorePercentage, 0);
+    return Math.round(total / visibleAttempts.length);
   }, [attempts]);
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -209,6 +228,23 @@ export function ExamCatalog({
           >
             Sign In / Create Account
           </button>
+        </section>
+      )}
+
+      {currentUser?.institutionId && currentUser.membershipStatus === 'pending' && (
+        <section
+          role="status"
+          className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-xs text-amber-900"
+        >
+          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <div className="font-semibold">
+              Institution Membership Pending Approval ({currentUser.institutionName})
+            </div>
+            <p className="text-amber-800">
+              Your account is waiting for administrator approval. Private {currentUser.institutionName} exams and institutional privileges will unlock once approved.
+            </p>
+          </div>
         </section>
       )}
 
@@ -488,6 +524,11 @@ export function ExamCatalog({
             const nowMs = Date.now();
             const opensMs = exam.availableFrom ? Date.parse(exam.availableFrom) : NaN;
             const closesMs = exam.availableUntil ? Date.parse(exam.availableUntil) : NaN;
+            const codeExpiresMs = exam.entryCodeExpiresAt ? Date.parse(exam.entryCodeExpiresAt) : NaN;
+            const isEntryReleased = exam.entryCodeReleased !== false;
+            const isEntryWindowExpired = Boolean(
+              exam.requiresEntryCode && Number.isFinite(codeExpiresMs) && nowMs > codeExpiresMs
+            );
             const isNotOpenYet = Number.isFinite(opensMs) && nowMs < opensMs;
             const isClosed = Number.isFinite(closesMs) && nowMs > closesMs;
             const attemptsUsed = exam.userAttemptsUsed ?? stats?.count ?? 0;
@@ -496,7 +537,18 @@ export function ExamCatalog({
               exam.maxAttempts >= 1 &&
               attemptsUsed >= exam.maxAttempts;
             const isBlockedForCandidate =
-              !canManageThisExam && (isNotOpenYet || isClosed || limitReached);
+              !canManageThisExam &&
+              ((exam.requiresEntryCode && (!isEntryReleased || isEntryWindowExpired)) ||
+                isNotOpenYet ||
+                isClosed ||
+                limitReached);
+            const selectedWindow =
+              releaseWindowByExam[exam.id] ?? exam.entryCodeWindowMinutes ?? 0;
+            const isAfterReview = exam.resultReleaseMode === 'after_review';
+            const resultsPublished =
+              typeof exam.resultsPublished === 'boolean'
+                ? exam.resultsPublished
+                : !isAfterReview;
             const assessmentModeText =
               exam.mode === 'practice'
                 ? 'Practice Quiz'
@@ -568,7 +620,7 @@ export function ExamCatalog({
                           <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
-                      {canAuthor && (
+                      {(canManageThisExam || (canAuthor && !exam.isCustom)) && (
                         <button
                           type="button"
                           onClick={() => handleExportExam(exam)}
@@ -611,61 +663,182 @@ export function ExamCatalog({
                   </div>
 
                   {exam.canViewEntryCode && exam.entryCode ? (
-                    <div className="p-3 rounded-lg bg-brand-50/70 border border-brand-200 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-medium text-slate-600">
-                          Entry Code ({tierProfile.educatorSingular} &amp; School only)
+                    <div className="p-3 rounded-lg bg-brand-50/70 border border-brand-200 space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-slate-600">
+                            Entry Code ({tierProfile.educatorSingular} &amp; School only) ·{' '}
+                            <span
+                              className={
+                                !isEntryReleased
+                                  ? 'text-amber-700 font-semibold'
+                                  : isEntryWindowExpired
+                                    ? 'text-red-700 font-semibold'
+                                    : 'text-emerald-700 font-semibold'
+                              }
+                            >
+                              {!isEntryReleased
+                                ? 'Held (Locked)'
+                                : isEntryWindowExpired
+                                  ? 'Window Expired'
+                                  : Number.isFinite(codeExpiresMs)
+                                    ? `Released until ${new Date(codeExpiresMs).toLocaleTimeString([], {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}`
+                                    : 'Released'}
+                            </span>
+                          </div>
+                          <div className="font-mono text-sm font-bold tracking-wider text-slate-900">
+                            {exam.entryCode}
+                          </div>
                         </div>
-                        <div className="font-mono text-sm font-bold tracking-wider text-slate-900">
-                          {exam.entryCode}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyEntryCode(exam.id, exam.entryCode!)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
-                        >
-                          {copiedExamId === exam.id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" aria-hidden="true" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                        {onRotateEntryCode && (
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            disabled={rotatingExamId === exam.id}
-                            onClick={() => handleRotateCode(exam.id)}
-                            aria-label={`Rotate entry code for ${exam.title}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                            onClick={() => handleCopyEntryCode(exam.id, exam.entryCode!)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
                           >
-                            <RefreshCw
-                              className={`w-3 h-3 ${
-                                rotatingExamId === exam.id ? 'animate-spin' : ''
-                              }`}
-                              aria-hidden="true"
-                            />
-                            <span>Rotate</span>
+                            {copiedExamId === exam.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
                           </button>
-                        )}
+                          {onRotateEntryCode && (
+                            <button
+                              type="button"
+                              disabled={rotatingExamId === exam.id}
+                              onClick={() => handleRotateCode(exam.id)}
+                              aria-label={`Rotate entry code for ${exam.title}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${
+                                  rotatingExamId === exam.id ? 'animate-spin' : ''
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>Rotate</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
+
+                      {onToggleEntryRelease && exam.isCustom && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-brand-200/70">
+                          <select
+                            aria-label={`Entry code validity window for ${exam.title}`}
+                            value={selectedWindow}
+                            onChange={(e) =>
+                              setReleaseWindowByExam((prev) => ({
+                                ...prev,
+                                [exam.id]: Number(e.target.value),
+                              }))
+                            }
+                            className="h-7 px-2 text-[11px] font-medium bg-white border border-slate-300 rounded text-slate-700 focus:outline-none focus:border-brand-600"
+                          >
+                            <option value={0}>No expiry limit</option>
+                            <option value={15}>15 min window</option>
+                            <option value={30}>30 min window</option>
+                            <option value={60}>60 min window</option>
+                            <option value={120}>2 hr window</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={togglingReleaseId === exam.id}
+                            onClick={async () => {
+                              setTogglingReleaseId(exam.id);
+                              try {
+                                await onToggleEntryRelease(
+                                  exam.id,
+                                  !isEntryReleased || isEntryWindowExpired,
+                                  selectedWindow >= 5 ? selectedWindow : undefined
+                                );
+                              } finally {
+                                setTogglingReleaseId(null);
+                              }
+                            }}
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors disabled:opacity-60 ${
+                              isEntryReleased && !isEntryWindowExpired
+                                ? 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'
+                                : 'bg-brand-600 border-brand-600 text-white hover:bg-brand-700'
+                            }`}
+                          >
+                            {togglingReleaseId === exam.id
+                              ? 'Updating...'
+                              : isEntryReleased && !isEntryWindowExpired
+                                ? 'Hold Entry Lock'
+                                : 'Release Entry Code'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     exam.requiresEntryCode && (
                       <div className="flex items-center gap-1.5 text-xs font-medium text-amber-800">
                         <KeyRound className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>
-                          Entry code required ({tierProfile.entryCodeHint.toLowerCase()})
+                          {!isEntryReleased
+                            ? 'Entry locked until exam begins'
+                            : isEntryWindowExpired
+                              ? 'Entry code release window closed'
+                              : `Entry code required (${tierProfile.entryCodeHint.toLowerCase()})`}
                         </span>
                       </div>
                     )
+                  )}
+
+                  {canManageThisExam && onPublishResults && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                      <span className="font-medium text-slate-700">
+                        Results:{' '}
+                        <span
+                          className={
+                            resultsPublished
+                              ? 'text-emerald-700 font-semibold'
+                              : 'text-amber-800 font-semibold'
+                          }
+                        >
+                          {resultsPublished
+                            ? isAfterReview
+                              ? 'Published to Students'
+                              : 'Immediate Release'
+                            : 'Draft (Held for Review)'}
+                        </span>
+                      </span>
+                      {(isAfterReview || !resultsPublished) && (
+                        <button
+                          type="button"
+                          disabled={togglingPublishId === exam.id}
+                          onClick={async () => {
+                            setTogglingPublishId(exam.id);
+                            try {
+                              await onPublishResults(exam.id, !resultsPublished);
+                            } finally {
+                              setTogglingPublishId(null);
+                            }
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors disabled:opacity-60 ${
+                            resultsPublished
+                              ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                              : 'bg-brand-600 border-brand-600 text-white hover:bg-brand-700'
+                          }`}
+                        >
+                          {togglingPublishId === exam.id
+                            ? 'Updating...'
+                            : resultsPublished
+                              ? 'Hold Results'
+                              : 'Publish Results'}
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {(exam.availableFrom || exam.availableUntil || exam.maxAttempts) && (
@@ -725,7 +898,7 @@ export function ExamCatalog({
                     )}
                     <span aria-hidden="true">·</span>
                     <span>{exam.passingScore}% pass</span>
-                    {stats && (
+                    {stats && stats.bestScore !== null && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="text-slate-700 font-medium">
@@ -743,11 +916,15 @@ export function ExamCatalog({
                   >
                     <span>
                       {isBlockedForCandidate
-                        ? isClosed
-                          ? 'Closed'
-                          : isNotOpenYet
-                            ? 'Scheduled'
-                            : 'Limit Reached'
+                        ? !isEntryReleased
+                          ? 'Locked'
+                          : isEntryWindowExpired
+                            ? 'Window Closed'
+                            : isClosed
+                              ? 'Closed'
+                              : isNotOpenYet
+                                ? 'Scheduled'
+                                : 'Limit Reached'
                         : 'Start'}
                     </span>
                     {!isBlockedForCandidate && <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}

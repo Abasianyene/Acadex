@@ -43,14 +43,15 @@ export function ResultsHistory({
   const [activeTab, setActiveTab] = useState<'compilation' | 'submissions'>(
     currentUser?.role === 'institution' && currentUser.institutionId ? 'compilation' : 'submissions'
   );
-  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'passed' | 'failed'>('all');
+  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'passed' | 'failed' | 'pending'>('all');
   const [showGradingEditor, setShowGradingEditor] = useState(false);
   const [showStudentReportCard, setShowStudentReportCard] = useState(false);
 
   const filteredAttempts = useMemo(() => {
     return attempts.filter((item) => {
-      if (outcomeFilter === 'passed') return item.passed;
-      if (outcomeFilter === 'failed') return !item.passed;
+      if (outcomeFilter === 'pending') return Boolean(item.resultsHidden);
+      if (outcomeFilter === 'passed') return !item.resultsHidden && item.passed;
+      if (outcomeFilter === 'failed') return !item.resultsHidden && !item.passed;
       return true;
     });
   }, [attempts, outcomeFilter]);
@@ -63,6 +64,7 @@ export function ResultsHistory({
     if (!currentUser || currentUser.role !== 'student' || attempts.length === 0) return [];
     const byExam = new Map<string, ExamAttempt>();
     for (const att of attempts) {
+      if (att.resultsHidden) continue;
       const existing = byExam.get(att.examId);
       if (
         !existing ||
@@ -162,6 +164,9 @@ export function ResultsHistory({
                     { id: 'all', label: 'All Attempts' },
                     { id: 'passed', label: 'Passed' },
                     { id: 'failed', label: 'Did Not Pass' },
+                    ...(attempts.some((a) => a.resultsHidden)
+                      ? [{ id: 'pending' as const, label: 'Pending Review' }]
+                      : []),
                   ] as const
                 ).map((tab) => (
                   <button
@@ -285,13 +290,15 @@ export function ResultsHistory({
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredAttempts.map((attempt) => {
-                  const gradeEval = currentUser?.gradingSystem
-                    ? evaluateWithGradingSystem(
-                        attempt.scorePercentage,
-                        currentUser.gradingSystem,
-                        currentUser.institutionLevel
-                      )
-                    : null;
+                  const isHidden = Boolean(attempt.resultsHidden);
+                  const gradeEval =
+                    !isHidden && currentUser?.gradingSystem
+                      ? evaluateWithGradingSystem(
+                          attempt.scorePercentage,
+                          currentUser.gradingSystem,
+                          currentUser.institutionLevel
+                        )
+                      : null;
 
                   return (
                     <tr key={attempt.id} className="hover:bg-slate-50/70 transition-colors">
@@ -319,37 +326,57 @@ export function ResultsHistory({
                         {new Date(attempt.completedAt).toLocaleDateString()}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono font-semibold tabular-nums text-slate-900">
-                        {attempt.scorePercentage}%
-                        <span className="block text-xs font-normal text-slate-500">
-                          {attempt.pointsEarned}/{attempt.maxPoints} pts
-                        </span>
+                        {isHidden ? (
+                          <span className="text-xs font-sans font-medium text-amber-800">
+                            Pending
+                          </span>
+                        ) : (
+                          <>
+                            {attempt.scorePercentage}%
+                            <span className="block text-xs font-normal text-slate-500">
+                              {attempt.pointsEarned}/{attempt.maxPoints} pts
+                            </span>
+                          </>
+                        )}
                       </td>
-                      {gradeEval && (
+                      {currentUser?.gradingSystem && (
                         <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                          <span className="font-mono font-bold text-slate-900">
-                            {gradeEval.grade}
-                          </span>
-                          <span className="block text-[11px] text-slate-500">
-                            {gradeEval.remark}
-                          </span>
+                          {gradeEval ? (
+                            <>
+                              <span className="font-mono font-bold text-slate-900">
+                                {gradeEval.grade}
+                              </span>
+                              <span className="block text-[11px] text-slate-500">
+                                {gradeEval.remark}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
                         </td>
                       )}
                       <td className="py-3.5 px-4 text-right font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
                         {formatDurationCompact(attempt.durationSecondsUsed)}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                            attempt.passed ? 'text-emerald-700' : 'text-red-700'
-                          }`}
-                        >
-                          {attempt.passed ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          ) : (
-                            <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          )}
-                          <span>{attempt.passed ? 'Passed' : 'Did Not Pass'}</span>
-                        </span>
+                        {isHidden ? (
+                          <span className="text-xs font-semibold text-amber-800">
+                            Pending Review
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                              attempt.passed ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {attempt.passed ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>{attempt.passed ? 'Passed' : 'Did Not Pass'}</span>
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -388,6 +415,8 @@ export function ResultsHistory({
         gradingSystem={effectiveGrading}
         studentName={currentUser.name}
         studentEmail={currentUser.email}
+        studentRegNo={currentUser.studentRegNo}
+        studentClass={currentUser.departmentOrClass}
         rows={studentReportRows}
         onClose={() => setShowStudentReportCard(false)}
       />

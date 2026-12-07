@@ -31,6 +31,9 @@ interface StudentReportCardModalProps {
   gradingSystem: CustomGradingSystem;
   studentName: string;
   studentEmail?: string;
+  studentRegNo?: string;
+  studentClass?: string;
+  termLabel?: string;
   rank?: number;
   showRank?: boolean;
   rows: ReportCardEntry[];
@@ -43,6 +46,9 @@ export function StudentReportCardModal({
   gradingSystem,
   studentName,
   studentEmail,
+  studentRegNo,
+  studentClass,
+  termLabel,
   rank,
   showRank = false,
   rows,
@@ -129,6 +135,7 @@ export function StudentReportCardModal({
                 <div className="text-xs font-medium text-slate-600">
                   {tierProfile.label} · Official{' '}
                   {institutionLevel === 'tertiary' ? 'Academic Transcript' : 'Terminal Report Card'}
+                  {termLabel ? ` · ${termLabel}` : ''}
                 </div>
               </div>
             </div>
@@ -146,6 +153,12 @@ export function StudentReportCardModal({
               </div>
               <div className="text-sm font-bold text-slate-900 mt-0.5">{studentName}</div>
               {studentEmail && <div className="text-xs text-slate-600">{studentEmail}</div>}
+              {(studentRegNo || studentClass) && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono text-slate-600">
+                  {studentRegNo && <span>ID: {studentRegNo}</span>}
+                  {studentClass && <span>{studentClass}</span>}
+                </div>
+              )}
             </div>
             <div>
               <div className="text-[11px] font-medium text-slate-500">Overall Performance</div>

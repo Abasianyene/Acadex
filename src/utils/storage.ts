@@ -296,8 +296,19 @@ export function exportCompiledBroadsheetAsCsv(params: {
   exams: CompiledExamColumn[];
   students: CompiledStudentRow[];
   policy: 'best' | 'latest';
+  selectedTerm?: string;
+  selectedClass?: string;
 }): void {
-  const { institutionName, institutionLevel, gradingSystem, exams, students, policy } = params;
+  const {
+    institutionName,
+    institutionLevel,
+    gradingSystem,
+    exams,
+    students,
+    policy,
+    selectedTerm,
+    selectedClass,
+  } = params;
   const isTertiary = institutionLevel === 'tertiary';
   const useGpa = gradingSystem ? gradingSystem.useGpa : isTertiary;
   const gpaScaleMax = gradingSystem?.gpaScaleMax ?? 5;
@@ -309,6 +320,8 @@ export function exportCompiledBroadsheetAsCsv(params: {
 
   const headers = [
     `${learnerLabel} Name`,
+    `${learnerLabel} Reg / Matric No.`,
+    `${learnerLabel} Class / Dept`,
     `${learnerLabel} Email`,
     ...(showPosition ? ['Position'] : []),
     ...exams.map((ex) => `${courseOrSubjectSuffix(ex)} (${ex.lecturerName}) %`),
@@ -342,6 +355,8 @@ export function exportCompiledBroadsheetAsCsv(params: {
 
     return [
       student.candidateName,
+      student.candidateRegNo || '',
+      student.candidateClass || '',
       student.candidateEmail || '',
       ...(showPosition ? [formatOrdinalRank(student.rank)] : []),
       ...exams.map((ex) => {
@@ -375,14 +390,24 @@ export function exportCompiledBroadsheetAsCsv(params: {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '');
+  const scopeSlug = [selectedClass, selectedTerm]
+    .filter(Boolean)
+    .map((part) =>
+      String(part)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+    )
+    .filter(Boolean)
+    .join('-');
 
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `${slug || 'institution'}-${institutionLevel}-broadsheet-${new Date()
-    .toISOString()
-    .slice(0, 10)}.csv`;
+  anchor.download = `${slug || 'institution'}-${institutionLevel}${
+    scopeSlug ? `-${scopeSlug}` : ''
+  }-broadsheet-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);

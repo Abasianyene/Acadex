@@ -22,7 +22,9 @@ import type {
 } from '../types/exam';
 import {
   ApiError,
+  autosaveServerSessionProgressApi,
   checkPracticeQuestionOnServer,
+  discardServerSessionApi,
   submitExamToServer,
 } from '../utils/api';
 import {
@@ -35,6 +37,8 @@ interface ExamRunnerProps {
   exam: Exam;
   sessionId: string;
   startedAt: string;
+  expiresAt?: string;
+  serverNow?: string;
   questions: Question[];
   candidateName: string;
   config: ExamSessionConfig;
@@ -45,10 +49,17 @@ interface ExamRunnerProps {
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
+function computeServerRemainingSeconds(expiresAtMs: number, clockOffsetMs: number): number {
+  const adjustedNow = Date.now() + clockOffsetMs;
+  return Math.max(0, Math.ceil((expiresAtMs - adjustedNow) / 1000));
+}
+
 export function ExamRunner({
   exam,
   sessionId,
   startedAt,
+  expiresAt,
+  serverNow,
   questions,
   candidateName,
   config,
@@ -57,6 +68,26 @@ export function ExamRunner({
   onExit,
 }: ExamRunnerProps) {
   const totalDurationSeconds = exam.durationMinutes * 60;
+  const resolvedStartedAt = resumedSession?.startedAt ?? startedAt;
+  const resolvedExpiresAt =
+    expiresAt ||
+    resumedSession?.expiresAt ||
+    new Date(
+      (Date.parse(resolvedStartedAt) || Date.now()) + totalDurationSeconds * 1000
+    ).toISOString();
+  const initialServerNow = serverNow || resumedSession?.serverNow;
+
+  const expiresAtMsRef = useRef<number>(
+    Number.isFinite(Date.parse(resolvedExpiresAt))
+      ? Date.parse(resolvedExpiresAt)
+      : Date.now() + totalDurationSeconds * 1000
+  );
+  const clockOffsetMsRef = useRef<number>(
+    initialServerNow && Number.isFinite(Date.parse(initialServerNow))
+      ? Date.parse(initialServerNow) - Date.now()
+      : 0
+  );
+
   const [currentIndex, setCurrentIndex] = useState(resumedSession?.currentIndex ?? 0);
   const [answers, setAnswers] = useState<Record<string, string[]>>(
     resumedSession?.answers ?? {}
@@ -76,9 +107,12 @@ export function ExamRunner({
   const [checkingQuestion, setCheckingQuestion] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [runnerError, setRunnerError] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState<'saved' | 'saving' | 'local'>(
+    sessionId ? 'saved' : 'local'
+  );
 
-  const [secondsLeft, setSecondsLeft] = useState(
-    resumedSession?.secondsLeft ?? totalDurationSeconds
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    computeServerRemainingSeconds(expiresAtMsRef.current, clockOffsetMsRef.current)
   );
   const [tabSwitchCount, setTabSwitchCount] = useState(resumedSession?.tabSwitchCount ?? 0);
   const [showTabWarning, setShowTabWarning] = useState(false);
@@ -86,10 +120,26 @@ export function ExamRunner({
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
-  const startedAtRef = useRef<string>(resumedSession?.startedAt ?? startedAt);
+  const startedAtRef = useRef<string>(resolvedStartedAt);
   const hasSubmittedRef = useRef(false);
+  const progressPayloadRef = useRef({
+    answers,
+    textAnswers,
+    flaggedIds: Array.from(flaggedIds),
+    currentIndex,
+    tabSwitchCount,
+  });
+
+  progressPayloadRef.current = {
+    answers,
+    textAnswers,
+    flaggedIds: Array.from(flaggedIds),
+    currentIndex,
+    tabSwitchCount,
+  };
 
   const currentQuestion = questions[currentIndex];
+  const isTabDetectionActive = exam.mode === 'exam';
 
   useEffect(() => {
     if (config.enterFullscreen && !document.fullscreenElement) {
@@ -113,13 +163,34 @@ export function ExamRunner({
     }
   };
 
-  useEffect(() => {
-    if (!config.tabSwitchDetection) return;
+  const syncProgressToServer = useCallback(async () => {
+    if (!sessionId || hasSubmittedRef.current) return;
+    setSyncState('saving');
+    try {
+      const res = await autosaveServerSessionProgressApi(sessionId, progressPayloadRef.current);
+      if (res.expiresAt && Number.isFinite(Date.parse(res.expiresAt))) {
+        expiresAtMsRef.current = Date.parse(res.expiresAt);
+      }
+      if (res.serverNow && Number.isFinite(Date.parse(res.serverNow))) {
+        clockOffsetMsRef.current = Date.parse(res.serverNow) - Date.now();
+      }
+      setSecondsLeft(
+        computeServerRemainingSeconds(expiresAtMsRef.current, clockOffsetMsRef.current)
+      );
+      setSyncState('saved');
+    } catch {
+      setSyncState('local');
+    }
+  }, [sessionId]);
 
+  useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.hidden && !hasSubmittedRef.current) {
-        setTabSwitchCount((c) => c + 1);
-        setShowTabWarning(true);
+        if (isTabDetectionActive) {
+          setTabSwitchCount((c) => c + 1);
+          setShowTabWarning(true);
+        }
+        syncProgressToServer();
       }
     };
 
@@ -127,7 +198,7 @@ export function ExamRunner({
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [config.tabSwitchDetection]);
+  }, [isTabDetectionActive, syncProgressToServer]);
 
   useEffect(() => {
     if (hasSubmittedRef.current) return;
@@ -137,7 +208,10 @@ export function ExamRunner({
       examSnapshot: exam,
       questions,
       candidateName,
-      config,
+      config: {
+        ...config,
+        tabSwitchDetection: isTabDetectionActive,
+      },
       answers,
       textAnswers,
       flaggedIds: Array.from(flaggedIds),
@@ -145,6 +219,8 @@ export function ExamRunner({
       checkedResults,
       currentIndex,
       startedAt: startedAtRef.current,
+      expiresAt: new Date(expiresAtMsRef.current).toISOString(),
+      serverNow: new Date(Date.now() + clockOffsetMsRef.current).toISOString(),
       secondsLeft,
       lastSavedAt: Date.now(),
       tabSwitchCount,
@@ -158,6 +234,7 @@ export function ExamRunner({
     currentIndex,
     exam,
     flaggedIds,
+    isTabDetectionActive,
     questions,
     secondsLeft,
     sessionId,
@@ -165,12 +242,27 @@ export function ExamRunner({
     textAnswers,
   ]);
 
+  useEffect(() => {
+    if (!sessionId || hasSubmittedRef.current) return;
+    setSyncState('saving');
+    const timer = window.setTimeout(() => {
+      syncProgressToServer();
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, answers, textAnswers, flaggedIds, currentIndex, tabSwitchCount, syncProgressToServer]);
+
   const finalizeSubmission = useCallback(
-    async (remainingSeconds: number) => {
+    async () => {
       if (hasSubmittedRef.current || isSubmitting) return;
       setIsSubmitting(true);
       setRunnerError(null);
-      const elapsed = Math.max(1, totalDurationSeconds - remainingSeconds);
+      const startedMs = Date.parse(startedAtRef.current);
+      const elapsed = Number.isFinite(startedMs)
+        ? Math.min(
+            totalDurationSeconds,
+            Math.max(1, Math.round((Date.now() + clockOffsetMsRef.current - startedMs) / 1000))
+          )
+        : totalDurationSeconds;
 
       try {
         const attempt = await submitExamToServer({
@@ -182,7 +274,7 @@ export function ExamRunner({
           flaggedIds: Array.from(flaggedIds),
           questionOrder: questions.map((q) => q.id),
           durationSecondsUsed: elapsed,
-          tabSwitchCount: config.tabSwitchDetection ? tabSwitchCount : undefined,
+          tabSwitchCount: isTabDetectionActive ? tabSwitchCount : undefined,
         });
 
         hasSubmittedRef.current = true;
@@ -205,10 +297,10 @@ export function ExamRunner({
     [
       answers,
       candidateName,
-      config.tabSwitchDetection,
       exam.id,
       flaggedIds,
       isSubmitting,
+      isTabDetectionActive,
       onComplete,
       questions,
       sessionId,
@@ -219,22 +311,21 @@ export function ExamRunner({
   );
 
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
+    const syncCountdown = () => {
+      const next = computeServerRemainingSeconds(
+        expiresAtMsRef.current,
+        clockOffsetMsRef.current
+      );
+      setSecondsLeft(next);
+    };
+    syncCountdown();
+    const interval = window.setInterval(syncCountdown, 1000);
     return () => window.clearInterval(interval);
   }, []);
 
   useEffect(() => {
     if (secondsLeft === 0 && !hasSubmittedRef.current && !isSubmitting) {
-      finalizeSubmission(0);
+      finalizeSubmission();
     }
   }, [secondsLeft, finalizeSubmission, isSubmitting]);
 
@@ -382,7 +473,10 @@ export function ExamRunner({
   const isCurrentChecked = currentQuestion ? checkedIds.has(currentQuestion.id) : false;
   const instantCheckResult = currentQuestion ? checkedResults[currentQuestion.id] ?? null : null;
 
-  const handleDiscardExit = () => {
+  const handleDiscardExit = async () => {
+    if (sessionId) {
+      await discardServerSessionApi(sessionId).catch(() => {});
+    }
     clearActiveSession();
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
@@ -472,7 +566,7 @@ export function ExamRunner({
           </div>
         )}
 
-        {config.tabSwitchDetection && showTabWarning && (
+        {isTabDetectionActive && showTabWarning && (
           <div
             role="alert"
             className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-4 text-xs text-amber-900"
@@ -829,7 +923,12 @@ export function ExamRunner({
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-slate-900">Question Navigator</h2>
               <p className="text-xs text-slate-500">
-                Candidate: {candidateName} · Auto-saved
+                Candidate: {candidateName} ·{' '}
+                {syncState === 'saving'
+                  ? 'Saving...'
+                  : syncState === 'saved'
+                    ? 'Saved to server'
+                    : 'Auto-saved'}
               </p>
             </div>
 
@@ -975,7 +1074,7 @@ export function ExamRunner({
               <button
                 type="button"
                 disabled={isSubmitting}
-                onClick={() => finalizeSubmission(secondsLeft)}
+                onClick={() => finalizeSubmission()}
                 className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:opacity-60 transition-colors"
               >
                 {isSubmitting

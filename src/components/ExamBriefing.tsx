@@ -11,18 +11,25 @@ import {
   Maximize2,
   ShieldCheck,
 } from 'lucide-react';
-import { Exam, ExamSessionConfig, InstitutionLevel } from '../types/exam';
+import {
+  Exam,
+  ExamSessionConfig,
+  InstitutionLevel,
+  ServerActiveSessionPayload,
+} from '../types/exam';
 import { getInstitutionProfile } from '../utils/institutionProfile';
-import { getTotalExamPoints } from '../utils/storage';
+import { formatTimeRemaining, getTotalExamPoints } from '../utils/storage';
 
 interface ExamBriefingProps {
   exam: Exam;
   initialCandidateName: string;
   institutionLevel?: InstitutionLevel;
   errorMessage?: string | null;
+  conflictingSession?: ServerActiveSessionPayload | null;
   isStarting?: boolean;
   onBack: () => void;
   onStart: (config: ExamSessionConfig) => Promise<void> | void;
+  onResumeConflictingSession?: (session: ServerActiveSessionPayload) => void;
 }
 
 export function ExamBriefing({
@@ -30,9 +37,11 @@ export function ExamBriefing({
   initialCandidateName,
   institutionLevel,
   errorMessage = null,
+  conflictingSession = null,
   isStarting = false,
   onBack,
   onStart,
+  onResumeConflictingSession,
 }: ExamBriefingProps) {
   const [candidateName, setCandidateName] = useState(initialCandidateName);
   const [entryCode, setEntryCode] = useState('');
@@ -40,9 +49,6 @@ export function ExamBriefing({
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [shuffleOptions, setShuffleOptions] = useState(false);
   const [enableInstantCheck, setEnableInstantCheck] = useState(exam.mode === 'practice');
-  const [tabSwitchDetection, setTabSwitchDetection] = useState(
-    exam.mode === 'exam' ? (exam.tabSwitchDetection ?? true) : false
-  );
   const [enterFullscreen, setEnterFullscreen] = useState(
     Boolean(exam.requireFullscreenPrompt)
   );
@@ -55,6 +61,11 @@ export function ExamBriefing({
   const nowMs = Date.now();
   const opensMs = exam.availableFrom ? Date.parse(exam.availableFrom) : NaN;
   const closesMs = exam.availableUntil ? Date.parse(exam.availableUntil) : NaN;
+  const codeExpiresMs = exam.entryCodeExpiresAt ? Date.parse(exam.entryCodeExpiresAt) : NaN;
+  const isEntryHeld = Boolean(exam.requiresEntryCode && exam.entryCodeReleased === false);
+  const isEntryWindowExpired = Boolean(
+    exam.requiresEntryCode && Number.isFinite(codeExpiresMs) && nowMs > codeExpiresMs
+  );
   const isNotOpenYet = Number.isFinite(opensMs) && nowMs < opensMs;
   const isClosed = Number.isFinite(closesMs) && nowMs > closesMs;
   const attemptsUsed = exam.userAttemptsUsed ?? 0;
@@ -62,7 +73,9 @@ export function ExamBriefing({
     typeof exam.maxAttempts === 'number' &&
     exam.maxAttempts >= 1 &&
     attemptsUsed >= exam.maxAttempts;
-  const isBlocked = !exam.hasAnswerKey && (isNotOpenYet || isClosed || limitReached);
+  const isBlocked =
+    !exam.hasAnswerKey &&
+    (isEntryHeld || isEntryWindowExpired || isNotOpenYet || isClosed || limitReached);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +95,7 @@ export function ExamBriefing({
       shuffleQuestions,
       shuffleOptions,
       enableInstantCheck: exam.mode === 'practice' ? enableInstantCheck : false,
-      tabSwitchDetection,
+      tabSwitchDetection: exam.mode === 'exam',
       enterFullscreen,
     });
   };
@@ -182,7 +195,7 @@ export function ExamBriefing({
         {(exam.availableFrom || exam.availableUntil || exam.maxAttempts) && (
           <div
             className={`p-3.5 rounded-lg border text-xs space-y-1 ${
-              isBlocked
+              isNotOpenYet || isClosed || limitReached
                 ? 'bg-red-50 border-red-200 text-red-900'
                 : 'bg-slate-50 border-slate-200 text-slate-700'
             }`}
@@ -212,6 +225,13 @@ export function ExamBriefing({
           </div>
         )}
 
+        {exam.resultReleaseMode === 'after_review' && !exam.resultsPublished && (
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+            <span className="font-semibold text-slate-900">Reviewed Result Release:</span>{' '}
+            Your submission will be recorded immediately, and scores/answer explanations will become visible once published by your {educatorLower} or school.
+          </div>
+        )}
+
         <div className="space-y-5 pt-4 border-t border-slate-200">
           {exam.requiresEntryCode && (
             <div className="p-4 rounded-xl bg-brand-50/60 border border-brand-200 space-y-3">
@@ -225,7 +245,11 @@ export function ExamBriefing({
                     Exam Entry Code Required
                   </label>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    {tierProfile.entryCodeHint}.
+                    {isEntryHeld
+                      ? `Entry is currently held by your ${educatorLower} or school until exam start.`
+                      : isEntryWindowExpired
+                        ? `The entry code window closed at ${new Date(codeExpiresMs).toLocaleTimeString()}.`
+                        : `${tierProfile.entryCodeHint}.`}
                   </p>
                 </div>
               </div>
@@ -236,12 +260,13 @@ export function ExamBriefing({
                 autoComplete="off"
                 maxLength={32}
                 value={entryCode}
+                disabled={isBlocked}
                 onChange={(e) => {
                   setEntryCode(e.target.value.toUpperCase());
                   if (localError) setLocalError(null);
                 }}
                 placeholder="EXM-XXXX-XX"
-                className="w-full h-10 px-3.5 text-sm font-mono uppercase tracking-wider bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:tracking-normal placeholder:font-sans focus:outline-none focus:border-brand-600"
+                className="w-full h-10 px-3.5 text-sm font-mono uppercase tracking-wider bg-white border border-slate-300 rounded-lg text-slate-900 disabled:bg-slate-100 placeholder:normal-case placeholder:tracking-normal placeholder:font-sans focus:outline-none focus:border-brand-600"
               />
 
               {exam.canViewEntryCode && exam.entryCode && (
@@ -251,6 +276,9 @@ export function ExamBriefing({
                     <span className="font-mono font-semibold text-slate-900">
                       {exam.entryCode}
                     </span>
+                    {exam.entryCodeReleased === false && (
+                      <span className="ml-2 text-amber-700 font-medium">(Currently Held)</span>
+                    )}
                   </span>
                   <button
                     type="button"
@@ -341,23 +369,17 @@ export function ExamBriefing({
 
             {exam.mode === 'exam' && (
               <>
-                <label className="flex items-start gap-3 p-3.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
-                  <input
-                    type="checkbox"
-                    checked={tabSwitchDetection}
-                    onChange={(e) => setTabSwitchDetection(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
-                  />
-                  <span className="space-y-0.5">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                      <Eye className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                      Tab-Switch Detection
-                    </span>
-                    <span className="block text-xs text-slate-500">
-                      Warn and log when focus leaves the exam window
-                    </span>
-                  </span>
-                </label>
+                <div className="flex items-start gap-3 p-3.5 rounded-lg border border-slate-200 bg-slate-50/80">
+                  <Eye className="w-4 h-4 text-brand-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-slate-900">
+                      Automatic Tab-Switch Detection
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Always active on timed exams — window focus changes are logged automatically
+                    </div>
+                  </div>
+                </div>
 
                 <label className="flex items-start gap-3 p-3.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors">
                   <input
@@ -385,7 +407,7 @@ export function ExamBriefing({
           <div className="flex items-start gap-2.5">
             <Clock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Progress, flagged items, and remaining time auto-save continuously so accidental
+              Your timer and responses stay synced with the server continuously, so accidental
               refreshes do not erase your work.
             </span>
           </div>
@@ -398,6 +420,32 @@ export function ExamBriefing({
             </span>
           </div>
         </div>
+
+        {conflictingSession && onResumeConflictingSession && (
+          <div className="p-4 rounded-xl bg-brand-50 border border-brand-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-slate-900">
+                Active Sitting In Progress
+              </div>
+              <p className="text-slate-600 font-mono tabular-nums">
+                {formatTimeRemaining(conflictingSession.secondsRemaining)} remaining ·{' '}
+                {Object.keys(conflictingSession.answers ?? {}).length +
+                  Object.keys(conflictingSession.textAnswers ?? {}).filter(
+                    (k) => conflictingSession.textAnswers[k]?.trim().length > 0
+                  ).length}{' '}
+                / {conflictingSession.questions.length} answered
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onResumeConflictingSession(conflictingSession)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors shrink-0"
+            >
+              <span>Resume Active Sitting</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {displayedError && (
           <div
@@ -425,11 +473,15 @@ export function ExamBriefing({
           >
             <span>
               {isBlocked
-                ? isClosed
-                  ? 'Assessment Closed'
-                  : isNotOpenYet
-                    ? 'Not Open Yet'
-                    : 'Attempt Limit Reached'
+                ? isEntryHeld
+                  ? 'Entry Locked'
+                  : isEntryWindowExpired
+                    ? 'Entry Window Closed'
+                    : isClosed
+                      ? 'Assessment Closed'
+                      : isNotOpenYet
+                        ? 'Not Open Yet'
+                        : 'Attempt Limit Reached'
                 : isStarting
                   ? 'Verifying Code...'
                   : 'Begin Assessment'}

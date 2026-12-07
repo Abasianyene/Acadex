@@ -149,12 +149,19 @@ export function GradingSystemEditor({
     setErrorMessage(null);
     setStatusMessage(null);
 
+    const caWeight = Math.max(
+      0,
+      Math.min(90, Math.round(Number(draft.caWeightPercent ?? 30)))
+    );
     const normalized: CustomGradingSystem = {
       ...draft,
       name: draft.name.trim(),
       standingPassLabel: draft.standingPassLabel.trim() || 'Passed',
       standingFlagLabel: draft.standingFlagLabel.trim() || 'Review Required',
       gpaScaleMax: Math.max(1, Math.min(100, Number(draft.gpaScaleMax) || 5)),
+      caWeightPercent: caWeight,
+      examWeightPercent: 100 - caWeight,
+      combineCaAndExamBySubject: draft.combineCaAndExamBySubject ?? true,
       bands: [...draft.bands]
         .map((b) => ({
           minScore: Math.round(Number(b.minScore) || 0),
@@ -433,6 +440,69 @@ export function GradingSystemEditor({
             className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
           />
         </div>
+
+        <label className="flex items-start gap-2.5 cursor-pointer sm:col-span-2">
+          <input
+            type="checkbox"
+            checked={draft.combineCaAndExamBySubject ?? true}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, combineCaAndExamBySubject: e.target.checked }))
+            }
+            className="mt-0.5 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+          />
+          <span className="text-xs">
+            <span className="block font-semibold text-slate-900">
+              Weight CA &amp; Exam by Subject / Course
+            </span>
+            <span className="text-slate-500">
+              Combine Continuous Assessment and Exam scores under the same course code or subject
+              using the weights below.
+            </span>
+          </span>
+        </label>
+
+        {(draft.combineCaAndExamBySubject ?? true) && (
+          <>
+            <div className="space-y-1">
+              <label htmlFor="ca-weight-pct" className="block text-xs font-semibold text-slate-700">
+                CA Weight (%)
+              </label>
+              <input
+                id="ca-weight-pct"
+                type="number"
+                min={0}
+                max={90}
+                step={5}
+                value={draft.caWeightPercent ?? 30}
+                onChange={(e) => {
+                  const ca = Math.max(0, Math.min(90, Math.round(Number(e.target.value) || 0)));
+                  setDraft((prev) => ({
+                    ...prev,
+                    caWeightPercent: ca,
+                    examWeightPercent: 100 - ca,
+                  }));
+                }}
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="exam-weight-pct"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Exam Weight (%)
+              </label>
+              <input
+                id="exam-weight-pct"
+                type="number"
+                readOnly
+                value={100 - Math.max(0, Math.min(90, Math.round(Number(draft.caWeightPercent ?? 30))))}
+                className="w-full h-9 px-3 text-xs font-mono bg-slate-100 border border-slate-200 rounded-lg text-slate-700"
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <div className="space-y-3">

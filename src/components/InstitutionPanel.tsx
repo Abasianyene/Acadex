@@ -5,20 +5,39 @@ import {
   Check,
   Copy,
   KeyRound,
+  MailCheck,
+  Pencil,
+  Plus,
   RefreshCw,
+  ShieldAlert,
   Trash2,
+  UserCheck,
   UserMinus,
 } from 'lucide-react';
-import type { InstitutionLevel, InstitutionSummary, UserAccount } from '../types/exam';
+import type {
+  AuditLogEntry,
+  InstitutionJoinPolicy,
+  InstitutionLevel,
+  InstitutionMember,
+  InstitutionSummary,
+  UserAccount,
+} from '../types/exam';
 import {
+  addInstitutionWhitelistApi,
   ApiError,
+  confirmEmailVerificationApi,
   createMemberResetCodeApi,
+  fetchInstitutionAuditLogsApi,
   fetchInstitutionSummary,
   joinInstitutionByCode,
   leaveInstitution,
   regenerateJoinCode,
   removeInstitutionMember,
-  updateInstitutionLevelApi,
+  removeInstitutionWhitelistApi,
+  requestEmailVerificationApi,
+  updateInstitutionMemberApi,
+  updateInstitutionSettingsApi,
+  updateUserProfileApi,
 } from '../utils/api';
 import {
   formatGradingScaleSummary,
@@ -43,8 +62,12 @@ export function InstitutionPanel({
   onOpenSecurity,
   onSignOut,
 }: InstitutionPanelProps) {
-  const [institutionTab, setInstitutionTab] = useState<'roster' | 'grading' | 'compilation'>('roster');
+  const [institutionTab, setInstitutionTab] = useState<
+    'roster' | 'grading' | 'compilation' | 'audit'
+  >('roster');
   const [institution, setInstitution] = useState<InstitutionSummary | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [isLoadingAudit, setIsLoadingAudit] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -57,6 +80,36 @@ export function InstitutionPanel({
   } | null>(null);
   const [issuingResetId, setIssuingResetId] = useState<string | null>(null);
   const [copiedResetCode, setCopiedResetCode] = useState(false);
+
+  // Member inline editing
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [editMemberRole, setEditMemberRole] = useState<'student' | 'teacher'>('student');
+  const [editMemberRegNo, setEditMemberRegNo] = useState('');
+  const [editMemberClass, setEditMemberClass] = useState('');
+
+  // Whitelist inputs
+  const [wlEmail, setWlEmail] = useState('');
+  const [wlName, setWlName] = useState('');
+  const [wlRole, setWlRole] = useState<'student' | 'teacher'>('student');
+  const [wlRegNo, setWlRegNo] = useState('');
+  const [wlClass, setWlClass] = useState('');
+  const [wlBulkCsv, setWlBulkCsv] = useState('');
+  const [showBulkWhitelist, setShowBulkWhitelist] = useState(false);
+
+  // Individual profile & email verification
+  const [profileName, setProfileName] = useState(user.name);
+  const [profileRegNo, setProfileRegNo] = useState(user.studentRegNo ?? '');
+  const [profileClass, setProfileClass] = useState(user.departmentOrClass ?? '');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [verificationCodeInput, setVerificationCodeInput] = useState('');
+  const [issuedVerificationDemoCode, setIssuedVerificationDemoCode] = useState<string | null>(null);
+  const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
+
+  useEffect(() => {
+    setProfileName(user.name);
+    setProfileRegNo(user.studentRegNo ?? '');
+    setProfileClass(user.departmentOrClass ?? '');
+  }, [user.name, user.studentRegNo, user.departmentOrClass]);
 
   const loadInstitution = useCallback(async () => {
     if (!user.institutionId) {
@@ -77,9 +130,30 @@ export function InstitutionPanel({
     }
   }, [user.institutionId]);
 
+  const loadAuditLogs = useCallback(async () => {
+    if (user.role !== 'institution') return;
+    setIsLoadingAudit(true);
+    try {
+      const logs = await fetchInstitutionAuditLogsApi();
+      setAuditLogs(logs);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to load institution audit logs.'
+      );
+    } finally {
+      setIsLoadingAudit(false);
+    }
+  }, [user.role]);
+
   useEffect(() => {
     loadInstitution();
   }, [loadInstitution]);
+
+  useEffect(() => {
+    if (institutionTab === 'audit') {
+      loadAuditLogs();
+    }
+  }, [institutionTab, loadAuditLogs]);
 
   const handleCopyCode = async (code: string) => {
     try {
@@ -175,7 +249,7 @@ export function InstitutionPanel({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await updateInstitutionLevelApi(nextLevel);
+      const res = await updateInstitutionSettingsApi({ level: nextLevel });
       setInstitution(res.institution);
       onUserUpdated(res.user);
       setStatusMessage(
@@ -185,6 +259,234 @@ export function InstitutionPanel({
       setErrorMessage(
         err instanceof ApiError ? err.message : 'Unable to update institution level.'
       );
+    }
+  };
+
+  const handleUpdateJoinPolicy = async (nextPolicy: InstitutionJoinPolicy) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await updateInstitutionSettingsApi({ joinPolicy: nextPolicy });
+      setInstitution(res.institution);
+      onUserUpdated(res.user);
+      setStatusMessage(`Member verification policy updated to ${nextPolicy.replace('_', ' ')}.`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to update join policy.'
+      );
+    }
+  };
+
+  const handleApproveMember = async (memberId: string, name: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await updateInstitutionMemberApi(memberId, {
+        membershipStatus: 'approved',
+      });
+      setInstitution(updated);
+      setStatusMessage(`Approved ${name} for institution access.`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to approve member.'
+      );
+    }
+  };
+
+  const startEditingMember = (m: InstitutionMember) => {
+    setEditingMemberId(m.id);
+    setEditMemberRole(m.role === 'teacher' ? 'teacher' : 'student');
+    setEditMemberRegNo(m.studentRegNo ?? '');
+    setEditMemberClass(m.departmentOrClass ?? '');
+  };
+
+  const handleSaveMemberEdit = async (memberId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await updateInstitutionMemberApi(memberId, {
+        role: editMemberRole,
+        studentRegNo: editMemberRegNo.trim(),
+        departmentOrClass: editMemberClass.trim(),
+      });
+      setInstitution(updated);
+      setEditingMemberId(null);
+      setStatusMessage('Updated member roster details.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to update member details.'
+      );
+    }
+  };
+
+  const handleAddWhitelistSingle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setStatusMessage(null);
+    if (!wlEmail.trim().includes('@')) {
+      setErrorMessage('Enter a valid email address to add to the roster whitelist.');
+      return;
+    }
+    try {
+      const res = await addInstitutionWhitelistApi([
+        {
+          email: wlEmail.trim().toLowerCase(),
+          name: wlName.trim() || undefined,
+          role: wlRole,
+          studentRegNo: wlRegNo.trim() || undefined,
+          departmentOrClass: wlClass.trim() || undefined,
+        },
+      ]);
+      setInstitution(res.institution);
+      setWlEmail('');
+      setWlName('');
+      setWlRegNo('');
+      setWlClass('');
+      setStatusMessage(
+        `Added ${res.addedCount} whitelist entry${
+          res.autoApprovedCount > 0 ? ` (auto-approved ${res.autoApprovedCount} waiting user)` : ''
+        }.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to add whitelist entry.'
+      );
+    }
+  };
+
+  const handleAddWhitelistBulk = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const lines = wlBulkCsv
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      setErrorMessage('Paste at least one CSV line (email,name,role,regNo,class).');
+      return;
+    }
+    const entries: Array<{
+      email: string;
+      name?: string;
+      role: 'student' | 'teacher';
+      studentRegNo?: string;
+      departmentOrClass?: string;
+    }> = [];
+    for (const line of lines) {
+      const cols = line.split(',').map((c) => c.trim());
+      const emailCol = cols[0]?.toLowerCase() || '';
+      if (!emailCol || emailCol === 'email' || !emailCol.includes('@')) continue;
+      const roleCol = cols[2]?.toLowerCase() === 'teacher' ? 'teacher' : 'student';
+      entries.push({
+        email: emailCol,
+        name: cols[1] || undefined,
+        role: roleCol,
+        studentRegNo: cols[3] || undefined,
+        departmentOrClass: cols[4] || undefined,
+      });
+    }
+    if (entries.length === 0) {
+      setErrorMessage('No valid email rows found. Format: email,name,role,regNo,class');
+      return;
+    }
+    try {
+      const res = await addInstitutionWhitelistApi(entries);
+      setInstitution(res.institution);
+      setWlBulkCsv('');
+      setShowBulkWhitelist(false);
+      setStatusMessage(
+        `Imported ${res.addedCount} whitelist entries${
+          res.autoApprovedCount > 0 ? ` (${res.autoApprovedCount} pending accounts approved)` : ''
+        }.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to import roster whitelist.'
+      );
+    }
+  };
+
+  const handleRemoveWhitelist = async (entryId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const updated = await removeInstitutionWhitelistApi(entryId);
+      setInstitution(updated);
+      setStatusMessage('Removed entry from roster whitelist.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to remove whitelist entry.'
+      );
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSavingProfile(true);
+    try {
+      const updatedUser = await updateUserProfileApi({
+        name: profileName.trim() || undefined,
+        studentRegNo: profileRegNo.trim(),
+        departmentOrClass: profileClass.trim(),
+      });
+      onUserUpdated(updatedUser);
+      setStatusMessage('Academic profile saved.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to update profile.'
+      );
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handleRequestEmailVerification = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsVerifyingEmail(true);
+    try {
+      const res = await requestEmailVerificationApi();
+      onUserUpdated(res.user);
+      if (res.alreadyVerified) {
+        setStatusMessage('Your email address is already verified.');
+      } else if (res.sentViaEmail) {
+        setIssuedVerificationDemoCode(null);
+        setStatusMessage(
+          'A 6-digit verification code has been sent to your email address. Enter it below to confirm ownership.'
+        );
+      } else if (res.code) {
+        setIssuedVerificationDemoCode(res.code);
+        setStatusMessage('Verification code generated. Enter it below to confirm ownership.');
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Unable to start email verification.'
+      );
+    } finally {
+      setIsVerifyingEmail(false);
+    }
+  };
+
+  const handleConfirmEmailVerification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verificationCodeInput.trim()) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsVerifyingEmail(true);
+    try {
+      const res = await confirmEmailVerificationApi(verificationCodeInput.trim());
+      onUserUpdated(res.user);
+      setVerificationCodeInput('');
+      setIssuedVerificationDemoCode(null);
+      setStatusMessage('Email address verified successfully.');
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Invalid or expired verification code.'
+      );
+    } finally {
+      setIsVerifyingEmail(false);
     }
   };
 
@@ -221,7 +523,7 @@ export function InstitutionPanel({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
             >
               <KeyRound className="w-3.5 h-3.5 text-brand-700" aria-hidden="true" />
-              <span>Password &amp; Recovery Key</span>
+              <span>Password &amp; Security</span>
             </button>
           )}
           <button
@@ -255,7 +557,7 @@ export function InstitutionPanel({
 
       {user.role === 'institution' ? (
         <section className="space-y-6">
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200 print:hidden">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200 print:hidden">
             <button
               type="button"
               onClick={() => setInstitutionTab('roster')}
@@ -289,6 +591,17 @@ export function InstitutionPanel({
             >
               Result Compilation Broadsheet
             </button>
+            <button
+              type="button"
+              onClick={() => setInstitutionTab('audit')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                institutionTab === 'audit'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Audit Trail
+            </button>
           </div>
 
           {institutionTab === 'compilation' ? (
@@ -307,7 +620,76 @@ export function InstitutionPanel({
                 loadInstitution();
               }}
             />
+          ) : institutionTab === 'audit' ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Institution Audit &amp; Moderation Log
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Tracks setting updates, entry code rotations, result publishing, roster
+                    approvals, and grade overrides.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isLoadingAudit}
+                  onClick={loadAuditLogs}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isLoadingAudit ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              {isLoadingAudit ? (
+                <div className="py-8 text-center text-xs text-slate-500">Loading audit trail...</div>
+              ) : auditLogs.length === 0 ? (
+                <div className="py-8 text-center text-sm text-slate-500">
+                  No audit events recorded yet.
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                          <th className="py-2.5 px-4">Timestamp</th>
+                          <th className="py-2.5 px-4">Actor</th>
+                          <th className="py-2.5 px-4">Action</th>
+                          <th className="py-2.5 px-4">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {auditLogs.map((log) => (
+                          <tr key={log.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
+                              {new Date(log.createdAt).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-4 whitespace-nowrap">
+                              <span className="font-semibold text-slate-900">{log.actorName}</span>
+                              <span className="ml-1.5 text-[11px] text-slate-500 capitalize">
+                                ({log.actorRole})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-xs text-brand-700 whitespace-nowrap">
+                              {log.action}
+                            </td>
+                            <td className="py-2.5 px-4 text-xs text-slate-700">{log.details}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
+          <div className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-200">
               <div className="space-y-1">
@@ -346,6 +728,21 @@ export function InstitutionPanel({
                     <option value="secondary">Secondary School</option>
                     <option value="tertiary">Tertiary Institution</option>
                   </select>
+                  <label className="sr-only" htmlFor="institution-join-policy-select">
+                    Member Verification Policy
+                  </label>
+                  <select
+                    id="institution-join-policy-select"
+                    value={institution.joinPolicy}
+                    onChange={(e) =>
+                      handleUpdateJoinPolicy(e.target.value as InstitutionJoinPolicy)
+                    }
+                    className="h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                  >
+                    <option value="approval_required">Policy: Admin Approval</option>
+                    <option value="roster_only">Policy: Roster Whitelist Only</option>
+                    <option value="open">Policy: Open Auto-Join</option>
+                  </select>
                   <div className="px-3.5 py-2 rounded-lg bg-brand-50 border border-brand-200 font-mono text-sm font-semibold text-brand-900 tracking-wider">
                     {institution.code}
                   </div>
@@ -377,6 +774,68 @@ export function InstitutionPanel({
                 </div>
               )}
             </div>
+
+            {institution &&
+              institution.members.some((m) => m.membershipStatus === 'pending') && (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-amber-900">
+                      Pending Membership Approval Queue (
+                      {
+                        institution.members.filter((m) => m.membershipStatus === 'pending')
+                          .length
+                      }
+                      )
+                    </div>
+                    <span className="text-[11px] text-amber-800">
+                      Review domain/code signups before granting access to private school exams
+                    </span>
+                  </div>
+                  <div className="divide-y divide-amber-200/70 bg-white rounded-lg border border-amber-200">
+                    {institution.members
+                      .filter((m) => m.membershipStatus === 'pending')
+                      .map((pending) => (
+                        <div
+                          key={pending.id}
+                          className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="font-semibold text-slate-900">
+                              {pending.name}{' '}
+                              <span className="font-normal text-slate-500">
+                                ({pending.role === 'teacher' ? tierProfile.educatorSingular : tierProfile.learnerSingular})
+                              </span>
+                            </div>
+                            <div className="text-slate-600">
+                              {pending.email}
+                              {pending.emailVerified ? ' · Email Verified' : ' · Unverified Email'}
+                              {pending.studentRegNo ? ` · ID: ${pending.studentRegNo}` : ''}
+                              {pending.departmentOrClass ? ` · ${pending.departmentOrClass}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleApproveMember(pending.id, pending.name)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-brand-600 rounded-md hover:bg-brand-700"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMember(pending.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-red-700 bg-white border border-red-200 rounded-md hover:bg-red-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Reject</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -445,72 +904,439 @@ export function InstitutionPanel({
                 </div>
               ) : (
                 <div className="border border-slate-200 rounded-lg overflow-hidden">
-                  <table className="w-full text-left border-collapse text-sm">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                        <th className="py-2.5 px-4">Member</th>
-                        <th className="py-2.5 px-4">Email</th>
-                        <th className="py-2.5 px-4">Role</th>
-                        <th className="py-2.5 px-4">Joined</th>
-                        <th className="py-2.5 px-4 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {institution.members.map((member) => {
-                        const memberRoleText =
-                          member.role === 'institution'
-                            ? 'Administrator'
-                            : member.role === 'teacher'
-                              ? tierProfile.educatorSingular
-                              : tierProfile.learnerSingular;
-                        return (
-                          <tr key={member.id} className="hover:bg-slate-50/70">
-                            <td className="py-2.5 px-4 font-medium text-slate-900">{member.name}</td>
-                            <td className="py-2.5 px-4 text-slate-600">{member.email}</td>
-                            <td className="py-2.5 px-4 text-slate-700">{memberRoleText}</td>
-                            <td className="py-2.5 px-4 text-xs font-mono tabular-nums text-slate-500">
-                              {new Date(member.joinedAt).toLocaleDateString()}
-                            </td>
-                            <td className="py-2.5 px-4 text-right">
-                              {member.id === institution.ownerId ? (
-                                <span className="text-xs text-slate-400">Owner</span>
-                              ) : (
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={issuingResetId === member.id}
-                                    onClick={() => handleIssueMemberResetCode(member.id)}
-                                    aria-label={`Issue password reset code for ${member.name}`}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md transition-colors disabled:opacity-60"
-                                  >
-                                    <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                                    <span>Reset Code</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveMember(member.id)}
-                                    aria-label={`Remove ${member.name}`}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                    <span>Remove</span>
-                                  </button>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                          <th className="py-2.5 px-4">Member</th>
+                          <th className="py-2.5 px-4">ID / Class</th>
+                          <th className="py-2.5 px-4">Role &amp; Status</th>
+                          <th className="py-2.5 px-4">Joined</th>
+                          <th className="py-2.5 px-4 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {institution.members.map((member) => {
+                          const memberRoleText =
+                            member.role === 'institution'
+                              ? 'Administrator'
+                              : member.role === 'teacher'
+                                ? tierProfile.educatorSingular
+                                : tierProfile.learnerSingular;
+                          const isEditing = editingMemberId === member.id;
+                          return (
+                            <tr key={member.id} className="hover:bg-slate-50/70">
+                              <td className="py-2.5 px-4">
+                                <div className="font-medium text-slate-900">{member.name}</div>
+                                <div className="text-xs text-slate-500">
+                                  {member.email}
+                                  {member.emailVerified ? ' · Verified' : ''}
                                 </div>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                              </td>
+                              <td className="py-2.5 px-4 text-xs">
+                                {isEditing ? (
+                                  <div className="flex flex-col gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={editMemberRegNo}
+                                      onChange={(e) => setEditMemberRegNo(e.target.value)}
+                                      placeholder="Reg / Staff ID"
+                                      className="h-7 px-2 text-xs font-mono bg-white border border-slate-300 rounded"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={editMemberClass}
+                                      onChange={(e) => setEditMemberClass(e.target.value)}
+                                      placeholder="Class / Dept"
+                                      className="h-7 px-2 text-xs bg-white border border-slate-300 rounded"
+                                    />
+                                  </div>
+                                ) : (
+                                  <div className="font-mono text-slate-600">
+                                    {[member.studentRegNo, member.departmentOrClass]
+                                      .filter(Boolean)
+                                      .join(' · ') || '—'}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs">
+                                {isEditing ? (
+                                  <select
+                                    value={editMemberRole}
+                                    onChange={(e) =>
+                                      setEditMemberRole(e.target.value as 'student' | 'teacher')
+                                    }
+                                    className="h-7 px-2 text-xs bg-white border border-slate-300 rounded"
+                                  >
+                                    <option value="student">{tierProfile.learnerSingular}</option>
+                                    <option value="teacher">{tierProfile.educatorSingular}</option>
+                                  </select>
+                                ) : (
+                                  <div>
+                                    <span className="text-slate-700 font-medium">
+                                      {memberRoleText}
+                                    </span>
+                                    {member.membershipStatus === 'pending' && (
+                                      <span className="ml-1.5 text-amber-700 font-semibold">
+                                        (Pending)
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 text-xs font-mono tabular-nums text-slate-500">
+                                {new Date(member.joinedAt).toLocaleDateString()}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                {member.id === institution.ownerId ? (
+                                  <span className="text-xs text-slate-400">Owner</span>
+                                ) : isEditing ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveMemberEdit(member.id)}
+                                      className="px-2.5 py-1 text-xs font-semibold text-white bg-brand-600 rounded-md hover:bg-brand-700"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMemberId(null)}
+                                      className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditingMember(member)}
+                                      aria-label={`Edit ${member.name}`}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={issuingResetId === member.id}
+                                      onClick={() => handleIssueMemberResetCode(member.id)}
+                                      aria-label={`Issue password reset code for ${member.name}`}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md transition-colors disabled:opacity-60"
+                                    >
+                                      <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Reset</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveMember(member.id)}
+                                      aria-label={`Remove ${member.name}`}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md transition-colors"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Remove</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Pre-Approved Roster Whitelist ({institution?.whitelist.length ?? 0})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Whitelisted emails automatically receive approved membership and pre-filled
+                  ID/class fields on signup.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkWhitelist((prev) => !prev)}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 self-start"
+              >
+                {showBulkWhitelist ? 'Single Entry Form' : 'Bulk CSV Import'}
+              </button>
+            </div>
+
+            {showBulkWhitelist ? (
+              <div className="space-y-3">
+                <label htmlFor="wl-bulk-csv" className="block text-xs font-semibold text-slate-700">
+                  Paste CSV lines (email,name,role,regNo,class)
+                </label>
+                <textarea
+                  id="wl-bulk-csv"
+                  rows={4}
+                  value={wlBulkCsv}
+                  onChange={(e) => setWlBulkCsv(e.target.value)}
+                  placeholder="ada@school.edu,Ada Lovelace,student,CSC/2025/001,200 Level&#10;turing@school.edu,Alan Turing,teacher,STF-02,Computer Science"
+                  className="w-full p-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddWhitelistBulk}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700"
+                >
+                  Import Roster CSV
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleAddWhitelistSingle}
+                className="grid grid-cols-1 sm:grid-cols-6 gap-2.5"
+              >
+                <input
+                  type="email"
+                  required
+                  value={wlEmail}
+                  onChange={(e) => setWlEmail(e.target.value)}
+                  placeholder="Email *"
+                  aria-label="Whitelist email"
+                  className="sm:col-span-2 h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                />
+                <input
+                  type="text"
+                  value={wlName}
+                  onChange={(e) => setWlName(e.target.value)}
+                  placeholder="Full Name"
+                  aria-label="Whitelist full name"
+                  className="h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                />
+                <select
+                  value={wlRole}
+                  onChange={(e) => setWlRole(e.target.value as 'student' | 'teacher')}
+                  aria-label="Whitelist role"
+                  className="h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                >
+                  <option value="student">{tierProfile.learnerSingular}</option>
+                  <option value="teacher">{tierProfile.educatorSingular}</option>
+                </select>
+                <input
+                  type="text"
+                  value={wlRegNo}
+                  onChange={(e) => setWlRegNo(e.target.value)}
+                  placeholder="Reg / Staff ID"
+                  aria-label="Whitelist registration ID"
+                  className="h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={wlClass}
+                    onChange={(e) => setWlClass(e.target.value)}
+                    placeholder="Class"
+                    aria-label="Whitelist class or department"
+                    className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Add to whitelist"
+                    className="px-3 h-9 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {institution && institution.whitelist.length > 0 && (
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
+                        <th className="py-2 px-3">Email</th>
+                        <th className="py-2 px-3">Name</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">ID / Class</th>
+                        <th className="py-2 px-3 text-right">Remove</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {institution.whitelist.map((entry) => (
+                        <tr key={entry.id}>
+                          <td className="py-2 px-3 font-mono text-slate-800">{entry.email}</td>
+                          <td className="py-2 px-3 text-slate-700">{entry.name || '—'}</td>
+                          <td className="py-2 px-3 text-slate-700 capitalize">{entry.role}</td>
+                          <td className="py-2 px-3 font-mono text-slate-600">
+                            {[entry.studentRegNo, entry.departmentOrClass]
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveWhitelist(entry.id)}
+                              aria-label={`Remove ${entry.email} from whitelist`}
+                              className="p-1 text-slate-400 hover:text-red-600 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
           </div>
           )}
         </section>
       ) : (
         <>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Academic Profile</h2>
+              <p className="text-xs text-slate-600">
+                Keep your name, student/staff ID, and class or department up to date for broadsheets
+                and transcripts.
+              </p>
+            </div>
+            <form onSubmit={handleSaveProfile} className="space-y-3">
+              <div className="space-y-1">
+                <label htmlFor="profile-name" className="block text-xs font-semibold text-slate-700">
+                  Full Name
+                </label>
+                <input
+                  id="profile-name"
+                  type="text"
+                  required
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  className="w-full h-9 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="profile-reg-no"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {user.role === 'teacher' ? 'Staff ID' : 'Student ID / Matric No.'}
+                  </label>
+                  <input
+                    id="profile-reg-no"
+                    type="text"
+                    value={profileRegNo}
+                    onChange={(e) => setProfileRegNo(e.target.value)}
+                    placeholder="e.g., CSC/2025/014"
+                    className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="profile-class"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Class / Department
+                  </label>
+                  <input
+                    id="profile-class"
+                    type="text"
+                    value={profileClass}
+                    onChange={(e) => setProfileClass(e.target.value)}
+                    placeholder="e.g., 200 Level / JSS 2"
+                    className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingProfile}
+                className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:opacity-60"
+              >
+                {isSavingProfile ? 'Saving...' : 'Save Profile'}
+              </button>
+            </form>
+          </section>
+
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Email Ownership Verification
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Confirm ownership of <strong>{user.email}</strong> for school approval and audit
+                  records.
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
+                  user.emailVerified ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {user.emailVerified ? (
+                  <>
+                    <MailCheck className="w-4 h-4" aria-hidden="true" />
+                    <span>Verified</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+                    <span>Unverified</span>
+                  </>
+                )}
+              </span>
+            </div>
+
+            {!user.emailVerified && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  disabled={isVerifyingEmail}
+                  onClick={handleRequestEmailVerification}
+                  className="px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {isVerifyingEmail ? 'Sending Code...' : 'Send Verification Code'}
+                </button>
+
+                {issuedVerificationDemoCode && (
+                  <div className="p-3 rounded-lg bg-brand-50 border border-brand-200 text-xs text-slate-800">
+                    Verification code:{' '}
+                    <span className="font-mono font-bold text-brand-900">
+                      {issuedVerificationDemoCode}
+                    </span>
+                  </div>
+                )}
+
+                <form onSubmit={handleConfirmEmailVerification} className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={12}
+                    value={verificationCodeInput}
+                    onChange={(e) => setVerificationCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Enter verification code"
+                    className="flex-1 h-9 px-3 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-brand-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isVerifyingEmail}
+                    className="px-4 h-9 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:opacity-60"
+                  >
+                    Verify
+                  </button>
+                </form>
+              </div>
+            )}
+          </section>
+        </div>
+
         <section className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
           <div className="space-y-1">
             <h2 className="text-lg font-semibold text-slate-900">Institution Membership</h2>
@@ -521,25 +1347,38 @@ export function InstitutionPanel({
           </div>
 
           {user.institutionId ? (
-            <div className="p-4 rounded-xl bg-brand-50 border border-brand-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-brand-900">Linked Institution</div>
-                <div className="text-base font-bold text-slate-900">{user.institutionName}</div>
-                {user.institutionCode && (
-                  <div className="text-xs font-mono text-slate-600">
-                    Code: {user.institutionCode}
+            <div className="space-y-3">
+              <div className="p-4 rounded-xl bg-brand-50 border border-brand-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-brand-900">
+                    {user.membershipStatus === 'pending'
+                      ? 'Pending Institution Approval'
+                      : 'Linked Institution'}
                   </div>
-                )}
+                  <div className="text-base font-bold text-slate-900">{user.institutionName}</div>
+                  {user.institutionCode && (
+                    <div className="text-xs font-mono text-slate-600">
+                      Code: {user.institutionCode}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleLeave}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors self-start sm:self-center"
+                >
+                  <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Leave Institution</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleLeave}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors self-start sm:self-center"
-              >
-                <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Leave Institution</span>
-              </button>
+              {user.membershipStatus === 'pending' && (
+                <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Your membership request is awaiting approval from your institution administrator.
+                  Private school assessments will unlock once approved.
+                </div>
+              )}
             </div>
           ) : (
             <form onSubmit={handleJoin} className="flex flex-col sm:flex-row gap-3 max-w-md">

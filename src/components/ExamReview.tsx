@@ -51,6 +51,8 @@ export function ExamReview({
           attempt.institutionId === currentUser.institutionId))
   );
 
+  const isResultsHidden = Boolean(attempt.resultsHidden);
+
   const gradeSummary = gradingSystem
     ? evaluateWithGradingSystem(attempt.scorePercentage, gradingSystem, institutionLevel)
     : null;
@@ -106,6 +108,69 @@ export function ExamReview({
       setIsSavingOverride(false);
     }
   };
+
+  if (isResultsHidden) {
+    return (
+      <div className="max-w-3xl mx-auto px-6 py-10 space-y-6">
+        <button
+          type="button"
+          onClick={onBackToCatalog}
+          className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Back to Assessments</span>
+        </button>
+
+        <section className="bg-white border border-slate-200 rounded-xl p-8 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-200">
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-500">
+                {attempt.subject} · {attempt.candidateName} ·{' '}
+                {new Date(attempt.completedAt).toLocaleString()}
+              </div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                {attempt.examTitle}
+              </h1>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900">
+              Pending Moderation &amp; Release
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-sm text-slate-700">
+            <div className="font-semibold text-slate-900">
+              Your submission has been recorded securely.
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600">
+              This assessment is configured to hold scores and answer explanations until the{' '}
+              {attempt.lecturerName ? `educator (${attempt.lecturerName})` : 'lecturer or school'} reviews and publishes the results.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-6 text-xs">
+            <div>
+              <div className="text-slate-500">Questions Submitted</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                {attempt.totalQuestions}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Time Taken</div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                {formatDurationCompact(attempt.durationSecondsUsed)}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Result Status</div>
+              <div className="mt-1 text-sm font-semibold text-amber-800">
+                Awaiting Publication
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-4xl mx-auto px-6 py-10 space-y-8 print:py-0 print:px-0">

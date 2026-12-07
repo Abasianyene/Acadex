@@ -2,35 +2,26 @@ import { useState } from 'react';
 import {
   AlertCircle,
   Check,
-  Copy,
   Eye,
   EyeOff,
-  KeyRound,
-  RefreshCw,
+  Mail,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import type { UserAccount } from '../types/exam';
-import { ApiError, changePasswordApi, regenerateRecoveryKeyApi } from '../utils/api';
+import { ApiError, changePasswordApi } from '../utils/api';
 
 interface AccountSecurityModalProps {
   user: UserAccount;
-  initialRecoveryKey?: string | null;
   onUserUpdated: (user: UserAccount) => void;
   onClose: () => void;
 }
 
 export function AccountSecurityModal({
   user,
-  initialRecoveryKey = null,
   onUserUpdated,
   onClose,
 }: AccountSecurityModalProps) {
-  const [recoveryKey, setRecoveryKey] = useState<string | null>(initialRecoveryKey);
-  const [copiedKey, setCopiedKey] = useState(false);
-  const [isRegenerating, setIsRegenerating] = useState(false);
-  const [keyStatus, setKeyStatus] = useState<string | null>(null);
-
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -43,36 +34,6 @@ export function AccountSecurityModal({
   const hasLetter = /[a-zA-Z]/.test(newPassword);
   const hasNumber = /\d/.test(newPassword);
   const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;
-
-  const handleCopyKey = async (key: string) => {
-    try {
-      await navigator.clipboard.writeText(key);
-      setCopiedKey(true);
-      window.setTimeout(() => setCopiedKey(false), 2000);
-    } catch {
-      setKeyStatus(`Save this key securely: ${key}`);
-    }
-  };
-
-  const handleRegenerateKey = async () => {
-    setErrorMessage(null);
-    setKeyStatus(null);
-    setIsRegenerating(true);
-    try {
-      const res = await regenerateRecoveryKeyApi();
-      setRecoveryKey(res.recoveryKey);
-      onUserUpdated(res.user);
-      setKeyStatus(
-        'A new personal recovery key was issued. Your previous personal recovery key is now invalid.'
-      );
-    } catch (err) {
-      setErrorMessage(
-        err instanceof ApiError ? err.message : 'Unable to regenerate personal recovery key.'
-      );
-    } finally {
-      setIsRegenerating(false);
-    }
-  };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,7 +85,7 @@ export function AccountSecurityModal({
             <ShieldCheck className="w-4 h-4 text-brand-700" aria-hidden="true" />
             <div>
               <h2 id="account-security-title" className="text-base font-bold text-slate-900">
-                Account Security &amp; Recovery
+                Account Security &amp; Password
               </h2>
               <p className="text-xs text-slate-500">{user.email}</p>
             </div>
@@ -150,76 +111,25 @@ export function AccountSecurityModal({
             </div>
           )}
 
-          <section className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <div className="flex items-start justify-between gap-4">
-              <div className="space-y-1">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                  <KeyRound className="w-3.5 h-3.5 text-brand-700" aria-hidden="true" />
-                  <span>Personal Recovery Key</span>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Store your recovery key somewhere safe. Use it on the sign-in screen under
-                  &ldquo;Forgot password?&rdquo; if you ever lose access.
-                </p>
+          <section className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                <Mail className="w-3.5 h-3.5 text-brand-700" aria-hidden="true" />
+                <span>Password Reset Email</span>
               </div>
-              <button
-                type="button"
-                disabled={isRegenerating}
-                onClick={handleRegenerateKey}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-60 transition-colors shrink-0"
+              <span
+                className={`text-[11px] font-semibold ${
+                  user.emailVerified ? 'text-emerald-700' : 'text-amber-700'
+                }`}
               >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${isRegenerating ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{recoveryKey ? 'Regenerate Key' : 'Issue New Key'}</span>
-              </button>
+                {user.emailVerified ? 'Email Verified' : 'Unverified'}
+              </span>
             </div>
-
-            {recoveryKey ? (
-              <div className="p-3 rounded-lg bg-brand-50 border border-brand-200 flex items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className="text-[11px] font-medium text-brand-900">
-                    Copy now — shown once for your security
-                  </div>
-                  <div className="font-mono text-sm font-bold tracking-wider text-slate-900">
-                    {recoveryKey}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopyKey(recoveryKey)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors shrink-0"
-                >
-                  {copiedKey ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Copy Key</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500">
-                {user.hasRecoveryKey
-                  ? 'A personal recovery key is active on your account (hashed on the server). Generate a new key anytime if you misplaced the original.'
-                  : 'No personal recovery key is currently set. Generate one now so you can reset your password without admin help.'}
-              </p>
-            )}
-
-            {keyStatus && (
-              <div
-                role="status"
-                className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900"
-              >
-                {keyStatus}
-              </div>
-            )}
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Forgot-password verification codes are emailed directly to{' '}
+              <span className="font-medium text-slate-900">{user.email}</span> whenever you request
+              a reset from the sign-in screen.
+            </p>
           </section>
 
           <form onSubmit={handleChangePassword} className="space-y-4 pt-2 border-t border-slate-200">

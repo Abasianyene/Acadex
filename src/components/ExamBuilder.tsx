@@ -8,6 +8,7 @@ import type {
   InstitutionLevel,
   Question,
   QuestionType,
+  ResultReleaseMode,
 } from '../types/exam';
 import { getInstitutionProfile } from '../utils/institutionProfile';
 import { exportExamAsJson } from '../utils/storage';
@@ -95,14 +96,20 @@ export function ExamBuilder({
   const [passingScore, setPassingScore] = useState(
     initialExam?.passingScore ?? (institutionLevel === 'primary' || institutionLevel === 'secondary' ? 50 : 70)
   );
-  const [tabSwitchDetection, setTabSwitchDetection] = useState(
-    initialExam?.tabSwitchDetection ?? true
-  );
   const [requireFullscreenPrompt, setRequireFullscreenPrompt] = useState(
     initialExam?.requireFullscreenPrompt ?? false
   );
   const [requiresEntryCode, setRequiresEntryCode] = useState<boolean>(
     initialExam?.requiresEntryCode ?? (initialExam?.mode ? initialExam.mode === 'exam' : true)
+  );
+  const [entryCodeReleased, setEntryCodeReleased] = useState<boolean>(
+    initialExam?.entryCodeReleased ?? true
+  );
+  const [entryCodeWindowMinutes, setEntryCodeWindowMinutes] = useState<number>(
+    initialExam?.entryCodeWindowMinutes ?? 0
+  );
+  const [resultReleaseMode, setResultReleaseMode] = useState<ResultReleaseMode>(
+    initialExam?.resultReleaseMode ?? 'immediate'
   );
   const [entryCodeTouched, setEntryCodeTouched] = useState(false);
   const [customEntryCode, setCustomEntryCode] = useState(initialExam?.entryCode ?? '');
@@ -339,9 +346,17 @@ export function ExamBuilder({
       visibility: hasInstitution ? visibility : 'public',
       durationMinutes: Math.max(1, Number(durationMinutes) || 10),
       passingScore: Math.min(100, Math.max(1, Number(passingScore) || 70)),
-      tabSwitchDetection: mode === 'exam' ? tabSwitchDetection : false,
+      tabSwitchDetection: mode === 'exam',
       requireFullscreenPrompt: mode === 'exam' ? requireFullscreenPrompt : false,
       requiresEntryCode,
+      entryCodeReleased: requiresEntryCode ? entryCodeReleased : true,
+      entryCodeWindowMinutes:
+        requiresEntryCode && entryCodeWindowMinutes >= 5 ? entryCodeWindowMinutes : undefined,
+      resultReleaseMode,
+      resultsPublished:
+        resultReleaseMode === 'immediate'
+          ? true
+          : initialExam?.resultsPublished ?? false,
       entryCode:
         requiresEntryCode && customEntryCode.trim().length > 0
           ? customEntryCode.trim().toUpperCase()
@@ -496,8 +511,25 @@ export function ExamBuilder({
             </div>
           </div>
 
-          {isTertiary ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+          <div className={`grid grid-cols-1 ${isTertiary ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-5`}>
+            <div className="space-y-1.5">
+              <label htmlFor="exam-category" className="block text-xs font-semibold text-slate-700">
+                Assessment Component
+              </label>
+              <select
+                id="exam-category"
+                value={assessmentCategory}
+                onChange={(e) => setAssessmentCategory(e.target.value as AssessmentCategory)}
+                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+              >
+                <option value="exam">
+                  {isTertiary ? 'Semester / Final Exam' : 'Terminal Examination'}
+                </option>
+                <option value="ca">Continuous Assessment (CA / Quiz)</option>
+              </select>
+            </div>
+
+            {isTertiary && (
               <div className="space-y-1.5">
                 <label htmlFor="exam-credit-units" className="block text-xs font-semibold text-slate-700">
                   Course Credit Units (for GPA compilation)
@@ -515,53 +547,23 @@ export function ExamBuilder({
                   ))}
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <label htmlFor="exam-desc" className="block text-xs font-semibold text-slate-700">
-                  Description
-                </label>
-                <input
-                  id="exam-desc"
-                  type="text"
-                  maxLength={600}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Brief overview of topics covered..."
-                  className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
-                />
-              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="exam-desc" className="block text-xs font-semibold text-slate-700">
+                Description
+              </label>
+              <input
+                id="exam-desc"
+                type="text"
+                maxLength={600}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Brief overview of topics covered..."
+                className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+              />
             </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              <div className="space-y-1.5">
-                <label htmlFor="exam-category" className="block text-xs font-semibold text-slate-700">
-                  Assessment Component
-                </label>
-                <select
-                  id="exam-category"
-                  value={assessmentCategory}
-                  onChange={(e) => setAssessmentCategory(e.target.value as AssessmentCategory)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
-                >
-                  <option value="exam">Terminal Examination</option>
-                  <option value="ca">Continuous Assessment (CA)</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="exam-desc" className="block text-xs font-semibold text-slate-700">
-                  Description
-                </label>
-                <input
-                  id="exam-desc"
-                  type="text"
-                  maxLength={600}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Brief overview of topics covered..."
-                  className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
-                />
-              </div>
-            </div>
-          )}
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
             <div className="space-y-1.5">
@@ -619,27 +621,51 @@ export function ExamBuilder({
             </div>
           </div>
 
-          {hasInstitution && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            {hasInstitution && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="exam-visibility"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Access Scope
+                </label>
+                <select
+                  id="exam-visibility"
+                  value={visibility}
+                  onChange={(e) => setVisibility(e.target.value as ExamVisibility)}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                >
+                  <option value="institution">
+                    Private to {institutionName || 'Institution'} members
+                  </option>
+                  <option value="public">Public (visible to all Acadex users)</option>
+                </select>
+              </div>
+            )}
+
             <div className="space-y-1.5">
               <label
-                htmlFor="exam-visibility"
+                htmlFor="exam-result-release"
                 className="block text-xs font-semibold text-slate-700"
               >
-                Access Scope
+                Result Release Policy
               </label>
               <select
-                id="exam-visibility"
-                value={visibility}
-                onChange={(e) => setVisibility(e.target.value as ExamVisibility)}
-                className="w-full sm:w-80 h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                id="exam-result-release"
+                value={resultReleaseMode}
+                onChange={(e) => setResultReleaseMode(e.target.value as ResultReleaseMode)}
+                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
               >
-                <option value="institution">
-                  Private to {institutionName || 'Institution'} members
+                <option value="immediate">
+                  Immediate — Students see scores &amp; review right after submitting
                 </option>
-                <option value="public">Public (visible to all Acadex users)</option>
+                <option value="after_review">
+                  After Review (Draft) — Hold scores until {tierProfile.educatorSingular.toLowerCase()} or school publishes
+                </option>
               </select>
             </div>
-          )}
+          </div>
 
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
             <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
@@ -657,30 +683,66 @@ export function ExamBuilder({
                   Require unique exam entry code before starting
                 </span>
                 <span className="block text-slate-600">
-                  Only the {tierProfile.educatorSingular.toLowerCase()} and school account can see
-                  the entry code until you share it with {tierProfile.learnerPlural.toLowerCase()}{' '}
-                  right before the exam begins.
+                  Only the {tierProfile.educatorSingular.toLowerCase()} and school administrator can view
+                  the entry code until you release it right before the exam begins.
                 </span>
               </span>
             </label>
 
             {requiresEntryCode && (
-              <div className="space-y-1.5 pl-6">
-                <label
-                  htmlFor="exam-custom-entry-code"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Entry Code (leave blank to auto-generate securely on server)
+              <div className="space-y-3 pl-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="exam-custom-entry-code"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Entry Code (leave blank to auto-generate)
+                    </label>
+                    <input
+                      id="exam-custom-entry-code"
+                      type="text"
+                      maxLength={24}
+                      value={customEntryCode}
+                      onChange={(e) => setCustomEntryCode(e.target.value.toUpperCase())}
+                      placeholder="Auto-generated (e.g., EXM-4F8A-2C)"
+                      className="w-full h-9 px-3 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-brand-600"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="exam-entry-window"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Auto-Expire After Release (optional)
+                    </label>
+                    <select
+                      id="exam-entry-window"
+                      value={entryCodeWindowMinutes}
+                      onChange={(e) => setEntryCodeWindowMinutes(Number(e.target.value))}
+                      className="w-full h-9 px-3 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                    >
+                      <option value={0}>No expiry once released</option>
+                      <option value={15}>15 minutes after release</option>
+                      <option value={30}>30 minutes after release</option>
+                      <option value={60}>60 minutes after release</option>
+                      <option value={120}>2 hours after release</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!entryCodeReleased}
+                    onChange={(e) => setEntryCodeReleased(!e.target.checked)}
+                    className="rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+                  />
+                  <span>
+                    Hold entry locked until I click Release right before exam start
+                  </span>
                 </label>
-                <input
-                  id="exam-custom-entry-code"
-                  type="text"
-                  maxLength={24}
-                  value={customEntryCode}
-                  onChange={(e) => setCustomEntryCode(e.target.value.toUpperCase())}
-                  placeholder="Auto-generated (e.g., EXM-4F8A-2C)"
-                  className="w-full sm:w-80 h-9 px-3 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-brand-600"
-                />
               </div>
             )}
           </div>
@@ -753,16 +815,11 @@ export function ExamBuilder({
           </div>
 
           {mode === 'exam' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={tabSwitchDetection}
-                  onChange={(e) => setTabSwitchDetection(e.target.checked)}
-                  className="rounded border-slate-300 text-brand-600 focus:ring-brand-600"
-                />
-                <span>Enable tab-switch detection by default</span>
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 items-center">
+              <div className="text-xs text-slate-600">
+                <span className="font-semibold text-slate-800">Tab-switch detection:</span>{' '}
+                Automatically enabled for all timed exams.
+              </div>
               <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"

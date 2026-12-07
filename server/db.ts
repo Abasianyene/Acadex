@@ -107,6 +107,11 @@ db.exec(`
     used INTEGER NOT NULL DEFAULT 0
   );
 
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,
     institution_id TEXT,
@@ -133,6 +138,9 @@ ensureColumn('institutions', 'join_policy', "TEXT NOT NULL DEFAULT 'approval_req
 ensureColumn('users', 'membership_status', "TEXT NOT NULL DEFAULT 'approved'");
 ensureColumn('users', 'student_reg_no', 'TEXT');
 ensureColumn('users', 'department_or_class', 'TEXT');
+ensureColumn('users', 'email_verified', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('users', 'verification_code_hash', 'TEXT');
+ensureColumn('users', 'verification_expires_at', 'INTEGER');
 ensureColumn('auth_sessions', 'token_hash', 'TEXT');
 
 export interface DbInstitutionRow {
@@ -158,6 +166,9 @@ export interface DbUserRow {
   membership_status: string | null;
   student_reg_no: string | null;
   department_or_class: string | null;
+  email_verified?: number | null;
+  verification_code_hash?: string | null;
+  verification_expires_at?: number | null;
   custom_grading_json: string | null;
   recovery_key_hash: string | null;
   created_at: string;
@@ -253,9 +264,10 @@ const stmtUpsertInstitution = db.prepare(`
 const stmtUpsertUser = db.prepare(`
   INSERT INTO users (
     id, name, email, password_hash, role, account_category, institution_id, membership_status,
-    student_reg_no, department_or_class, custom_grading_json, recovery_key_hash, created_at
+    student_reg_no, department_or_class, email_verified, verification_code_hash, verification_expires_at,
+    custom_grading_json, recovery_key_hash, created_at
   )
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
     name = excluded.name,
     email = excluded.email,
@@ -266,6 +278,9 @@ const stmtUpsertUser = db.prepare(`
     membership_status = excluded.membership_status,
     student_reg_no = excluded.student_reg_no,
     department_or_class = excluded.department_or_class,
+    email_verified = excluded.email_verified,
+    verification_code_hash = excluded.verification_code_hash,
+    verification_expires_at = excluded.verification_expires_at,
     custom_grading_json = excluded.custom_grading_json,
     recovery_key_hash = excluded.recovery_key_hash
 `);
@@ -355,6 +370,10 @@ const stmtMarkResetTokenUsed = db.prepare(`
   UPDATE password_reset_tokens SET used = 1 WHERE token_hash = ?
 `);
 
+const stmtDeleteResetTokensByUser = db.prepare(`
+  DELETE FROM password_reset_tokens WHERE user_id = ?
+`);
+
 const stmtInsertAuditLog = db.prepare(`
   INSERT INTO audit_logs (id, institution_id, actor_id, actor_name, actor_role, action, target_type, target_id, details, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -436,6 +455,9 @@ export function saveUserDb(row: DbUserRow): void {
     row.membership_status,
     row.student_reg_no,
     row.department_or_class,
+    row.email_verified ?? 0,
+    row.verification_code_hash ?? null,
+    row.verification_expires_at ?? null,
     row.custom_grading_json,
     row.recovery_key_hash,
     row.created_at
@@ -549,6 +571,10 @@ export function markPasswordResetTokenUsedDb(tokenHash: string): void {
   stmtMarkResetTokenUsed.run(tokenHash);
 }
 
+export function deletePasswordResetTokensByUserDb(userId: string): void {
+  stmtDeleteResetTokensByUser.run(userId);
+}
+
 export function insertAuditLogDb(row: DbAuditLogRow): void {
   stmtInsertAuditLog.run(
     row.id,
@@ -566,4 +592,18 @@ export function insertAuditLogDb(row: DbAuditLogRow): void {
 
 export function listAuditLogsByInstitutionDb(institutionId: string): DbAuditLogRow[] {
   return stmtListAuditLogsForInstitution.all(institutionId) as unknown as DbAuditLogRow[];
+}
+
+export function getAppSettingDb(key: string): string | undefined {
+  const row = db
+    .prepare('SELECT value FROM app_settings WHERE key = ?')
+    .get(key) as unknown as { value?: string } | undefined;
+  return row?.value;
+}
+
+export function setAppSettingDb(key: string, value: string): void {
+  db.prepare(
+    `INSERT INTO app_settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(key, value);
 }

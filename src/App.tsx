@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { KeyRound } from 'lucide-react';
 import { AccountSecurityModal } from './components/AccountSecurityModal';
 import { AuthView } from './components/AuthView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -17,6 +16,7 @@ import type {
   ExamAttempt,
   ExamSessionConfig,
   Question,
+  ServerActiveSessionPayload,
   UserAccount,
 } from './types/exam';
 import {
@@ -24,12 +24,16 @@ import {
   createServerExam,
   deleteServerAttempt,
   deleteServerExam,
+  discardServerSessionApi,
+  fetchActiveServerSessionsApi,
   fetchExams,
   fetchServerAttempts,
   importServerExams,
   logoutAccount,
+  publishExamResultsApi,
   restoreSessionApi,
   rotateExamEntryCodeApi,
+  setExamEntryReleaseApi,
   startServerExamSession,
   updateServerExam,
 } from './utils/api';
@@ -37,8 +41,42 @@ import {
   clearActiveSession,
   loadActiveSession,
   loadCandidateName,
+  saveActiveSession,
   saveCandidateName,
 } from './utils/storage';
+
+function serverPayloadToActiveSession(
+  s: ServerActiveSessionPayload,
+  candidateName: string
+): ActiveExamSession {
+  const active: ActiveExamSession = {
+    sessionId: s.sessionId,
+    examId: s.examId,
+    examSnapshot: s.exam,
+    questions: s.questions,
+    candidateName,
+    config: {
+      candidateName,
+      shuffleQuestions: false,
+      shuffleOptions: false,
+      enableInstantCheck: s.exam.mode === 'practice',
+      tabSwitchDetection: s.exam.mode === 'exam',
+      enterFullscreen: Boolean(s.exam.requireFullscreenPrompt),
+    },
+    answers: s.answers ?? {},
+    textAnswers: s.textAnswers ?? {},
+    flaggedIds: s.flaggedIds ?? [],
+    checkedIds: [],
+    currentIndex: s.currentIndex ?? 0,
+    startedAt: s.startedAt,
+    expiresAt: s.expiresAt,
+    serverNow: s.serverNow,
+    secondsLeft: s.secondsRemaining,
+    lastSavedAt: Date.now(),
+    tabSwitchCount: s.tabSwitchCount ?? 0,
+  };
+  return active;
+}
 
 function AcadexApp() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
@@ -47,6 +85,8 @@ function AcadexApp() {
   const [isLoadingExams, setIsLoadingExams] = useState(true);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [briefingError, setBriefingError] = useState<string | null>(null);
+  const [conflictingSession, setConflictingSession] =
+    useState<ServerActiveSessionPayload | null>(null);
   const [isStartingExam, setIsStartingExam] = useState(false);
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [isSavingExam, setIsSavingExam] = useState(false);
@@ -61,13 +101,13 @@ function AcadexApp() {
   const [editingExam, setEditingExam] = useState<Exam | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [activeStartedAt, setActiveStartedAt] = useState<string>('');
+  const [activeExpiresAt, setActiveExpiresAt] = useState<string>('');
+  const [activeServerNow, setActiveServerNow] = useState<string>('');
   const [activeQuestions, setActiveQuestions] = useState<Question[]>([]);
   const [activeConfig, setActiveConfig] = useState<ExamSessionConfig | null>(null);
   const [resumingSession, setResumingSession] = useState<ActiveExamSession | null>(null);
   const [activeAttempt, setActiveAttempt] = useState<ExamAttempt | null>(null);
   const [showSecurityModal, setShowSecurityModal] = useState(false);
-  const [freshRecoveryKey, setFreshRecoveryKey] = useState<string | null>(null);
-  const [copiedRecoveryKey, setCopiedRecoveryKey] = useState(false);
 
   const refreshExams = useCallback(async () => {
     setIsLoadingExams(true);
@@ -94,6 +134,46 @@ function AcadexApp() {
     }
   }, []);
 
+  const refreshActiveServerSessions = useCallback(
+    async (user: UserAccount | null, fallbackName?: string) => {
+      if (!user) {
+        setActiveSession(loadActiveSession());
+        return;
+      }
+      try {
+        const res = await fetchActiveServerSessionsApi();
+        if (res.sessions.length > 0) {
+          const mapped = serverPayloadToActiveSession(
+            res.sessions[0],
+            fallbackName || user.name || 'Candidate'
+          );
+          const local = loadActiveSession();
+          if (local && local.sessionId === mapped.sessionId) {
+            mapped.checkedIds = local.checkedIds ?? [];
+            mapped.checkedResults = local.checkedResults;
+            mapped.config = {
+              ...local.config,
+              tabSwitchDetection: mapped.examSnapshot.mode === 'exam',
+            };
+          }
+          saveActiveSession(mapped);
+          setActiveSession(mapped);
+        } else {
+          const local = loadActiveSession();
+          if (local?.sessionId) {
+            clearActiveSession();
+            setActiveSession(null);
+          } else {
+            setActiveSession(local);
+          }
+        }
+      } catch {
+        setActiveSession(loadActiveSession());
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -104,7 +184,11 @@ function AcadexApp() {
         setCandidateName(restored.user.name);
         saveCandidateName(restored.user.name);
         setRoute((prev) => (prev === 'auth' ? 'catalog' : prev));
-        await Promise.all([refreshExams(), refreshAttempts(restored.user)]);
+        await Promise.all([
+          refreshExams(),
+          refreshAttempts(restored.user),
+          refreshActiveServerSessions(restored.user, restored.user.name),
+        ]);
       } else {
         await refreshExams();
       }
@@ -112,19 +196,19 @@ function AcadexApp() {
     return () => {
       cancelled = true;
     };
-  }, [refreshExams, refreshAttempts]);
+  }, [refreshExams, refreshAttempts, refreshActiveServerSessions]);
 
-  const handleAuthenticated = async (user: UserAccount, recoveryKey?: string) => {
+  const handleAuthenticated = async (user: UserAccount) => {
     setCurrentUser(user);
     setCandidateName(user.name);
     saveCandidateName(user.name);
     setGlobalError(null);
-    if (recoveryKey) {
-      setFreshRecoveryKey(recoveryKey);
-      setCopiedRecoveryKey(false);
-    }
     setRoute('catalog');
-    await Promise.all([refreshExams(), refreshAttempts(user)]);
+    await Promise.all([
+      refreshExams(),
+      refreshAttempts(user),
+      refreshActiveServerSessions(user, user.name),
+    ]);
   };
 
   const handleSignOut = async () => {
@@ -133,7 +217,7 @@ function AcadexApp() {
     setAttempts([]);
     setSelectedExam(null);
     setEditingExam(null);
-    setFreshRecoveryKey(null);
+    setConflictingSession(null);
     setShowSecurityModal(false);
     setRoute('auth');
     await refreshExams();
@@ -142,14 +226,44 @@ function AcadexApp() {
   const handleSelectExam = (exam: Exam) => {
     setGlobalError(null);
     setBriefingError(null);
+    setConflictingSession(null);
     setSelectedExam(exam);
     setRoute('briefing');
+  };
+
+  const handleResumeServerSession = (serverSess: ServerActiveSessionPayload) => {
+    const resolvedName = candidateName || currentUser?.name || 'Candidate';
+    const mapped = serverPayloadToActiveSession(serverSess, resolvedName);
+    const local = loadActiveSession();
+    if (local && local.sessionId === mapped.sessionId) {
+      mapped.checkedIds = local.checkedIds ?? [];
+      mapped.checkedResults = local.checkedResults;
+      mapped.config = {
+        ...local.config,
+        tabSwitchDetection: mapped.examSnapshot.mode === 'exam',
+      };
+    }
+    saveActiveSession(mapped);
+    setActiveSession(mapped);
+    setConflictingSession(null);
+    setBriefingError(null);
+    setSelectedExam(mapped.examSnapshot);
+    setActiveQuestions(mapped.questions);
+    setActiveConfig(mapped.config);
+    setActiveSessionId(mapped.sessionId || '');
+    setActiveStartedAt(mapped.startedAt);
+    setActiveExpiresAt(mapped.expiresAt || '');
+    setActiveServerNow(mapped.serverNow || '');
+    setCandidateName(mapped.candidateName);
+    setResumingSession(mapped);
+    setRoute('runner');
   };
 
   const handleStartExam = async (config: ExamSessionConfig) => {
     if (!selectedExam) return;
     setGlobalError(null);
     setBriefingError(null);
+    setConflictingSession(null);
     setIsStartingExam(true);
     setCandidateName(config.candidateName);
     saveCandidateName(config.candidateName);
@@ -164,11 +278,19 @@ function AcadexApp() {
       setResumingSession(null);
       setActiveSessionId(started.sessionId);
       setActiveStartedAt(started.startedAt);
+      setActiveExpiresAt(started.expiresAt);
+      setActiveServerNow(started.serverNow);
       setSelectedExam(started.exam);
-      setActiveConfig(config);
+      setActiveConfig({
+        ...config,
+        tabSwitchDetection: started.exam.mode === 'exam',
+      });
       setActiveQuestions(started.questions);
       setRoute('runner');
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'ACTIVE_SESSION_EXISTS' && err.activeSession) {
+        setConflictingSession(err.activeSession);
+      }
       setBriefingError(
         err instanceof ApiError ? err.message : 'Unable to start exam session.'
       );
@@ -192,10 +314,63 @@ function AcadexApp() {
     }
   };
 
+  const handleToggleEntryRelease = async (
+    examId: string,
+    released: boolean,
+    windowMinutes?: number
+  ) => {
+    setGlobalError(null);
+    try {
+      const updated = await setExamEntryReleaseApi(examId, released, windowMinutes);
+      setExams((prev) => prev.map((ex) => (ex.id === examId ? updated.exam : ex)));
+      if (selectedExam?.id === examId) {
+        setSelectedExam(updated.exam);
+      }
+    } catch (err) {
+      setGlobalError(
+        err instanceof ApiError ? err.message : 'Unable to update entry code release state.'
+      );
+    }
+  };
+
+  const handlePublishResults = async (examId: string, published: boolean) => {
+    setGlobalError(null);
+    try {
+      const updated = await publishExamResultsApi(examId, published);
+      setExams((prev) => prev.map((ex) => (ex.id === examId ? updated.exam : ex)));
+      if (selectedExam?.id === examId) {
+        setSelectedExam(updated.exam);
+      }
+      if (currentUser) {
+        await refreshAttempts(currentUser);
+      }
+    } catch (err) {
+      setGlobalError(
+        err instanceof ApiError ? err.message : 'Unable to update result publish status.'
+      );
+    }
+  };
+
   const handleResumeSession = async () => {
     if (!activeSession) return;
     setGlobalError(null);
+    if (activeSession.sessionId && currentUser) {
+      try {
+        const res = await fetchActiveServerSessionsApi();
+        const match = res.sessions.find((s) => s.sessionId === activeSession.sessionId);
+        if (match) {
+          handleResumeServerSession(match);
+          return;
+        }
+      } catch {
+        // Fall through to local snapshot resume
+      }
+    }
+
     let sessionIdToUse = activeSession.sessionId || '';
+    let resolvedStartedAt = activeSession.startedAt;
+    let resolvedExpiresAt = activeSession.expiresAt || '';
+    let resolvedServerNow = activeSession.serverNow || '';
     if (!sessionIdToUse) {
       if (activeSession.examSnapshot.requiresEntryCode) {
         setSelectedExam(activeSession.examSnapshot);
@@ -210,21 +385,32 @@ function AcadexApp() {
           shuffleOptions: false,
         });
         sessionIdToUse = started.sessionId;
+        resolvedStartedAt = started.startedAt;
+        resolvedExpiresAt = started.expiresAt;
+        resolvedServerNow = started.serverNow;
       } catch {
         sessionIdToUse = '';
       }
     }
     setSelectedExam(activeSession.examSnapshot);
     setActiveQuestions(activeSession.questions);
-    setActiveConfig(activeSession.config);
+    setActiveConfig({
+      ...activeSession.config,
+      tabSwitchDetection: activeSession.examSnapshot.mode === 'exam',
+    });
     setActiveSessionId(sessionIdToUse);
-    setActiveStartedAt(activeSession.startedAt);
+    setActiveStartedAt(resolvedStartedAt);
+    setActiveExpiresAt(resolvedExpiresAt);
+    setActiveServerNow(resolvedServerNow);
     setCandidateName(activeSession.candidateName);
     setResumingSession(activeSession);
     setRoute('runner');
   };
 
-  const handleDiscardSession = () => {
+  const handleDiscardSession = async () => {
+    if (activeSession?.sessionId) {
+      await discardServerSessionApi(activeSession.sessionId).catch(() => {});
+    }
     clearActiveSession();
     setActiveSession(null);
   };
@@ -309,6 +495,8 @@ function AcadexApp() {
         exam={selectedExam}
         sessionId={activeSessionId}
         startedAt={activeStartedAt}
+        expiresAt={activeExpiresAt}
+        serverNow={activeServerNow}
         questions={activeQuestions}
         candidateName={candidateName || currentUser?.name || 'Candidate'}
         config={activeConfig}
@@ -318,6 +506,7 @@ function AcadexApp() {
           setActiveSession(null);
           setResumingSession(null);
           setRoute('catalog');
+          refreshActiveServerSessions(currentUser);
         }}
       />
     );
@@ -336,7 +525,7 @@ function AcadexApp() {
             setEditingExam(null);
           }
           if (target === 'catalog') {
-            setActiveSession(loadActiveSession());
+            refreshActiveServerSessions(currentUser);
             refreshExams();
           }
           if ((target === 'results' || target === 'account') && currentUser) {
@@ -347,53 +536,6 @@ function AcadexApp() {
         onOpenSecurity={() => setShowSecurityModal(true)}
         onSignOut={handleSignOut}
       />
-
-      {freshRecoveryKey && currentUser && (
-        <div className="max-w-6xl w-full mx-auto px-6 pt-6 print:hidden">
-          <div
-            role="status"
-            className="p-4 rounded-xl bg-brand-50 border border-brand-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-          >
-            <div className="flex items-start gap-2.5">
-              <KeyRound className="w-4 h-4 text-brand-700 shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-0.5">
-                <div className="font-semibold text-slate-900">
-                  Save your Personal Recovery Key:{' '}
-                  <span className="font-mono tracking-wider text-brand-900 select-all">
-                    {freshRecoveryKey}
-                  </span>
-                </div>
-                <p className="text-slate-600">
-                  This key is shown once. Keep it safe to reset your password if you forget it.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(freshRecoveryKey);
-                    setCopiedRecoveryKey(true);
-                  } catch {
-                    // Clipboard unavailable
-                  }
-                }}
-                className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
-              >
-                {copiedRecoveryKey ? 'Copied' : 'Copy Key'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setFreshRecoveryKey(null)}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-4"
-              >
-                I saved it
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {globalError && (
         <div className="max-w-6xl w-full mx-auto px-6 pt-6 print:hidden">
@@ -442,6 +584,8 @@ function AcadexApp() {
             onDeleteExam={handleDeleteCustomExam}
             onImportExams={handleImportExams}
             onRotateEntryCode={handleRotateEntryCode}
+            onToggleEntryRelease={handleToggleEntryRelease}
+            onPublishResults={handlePublishResults}
             onCreateNew={() => {
               setBuilderError(null);
               setEditingExam(null);
@@ -457,12 +601,15 @@ function AcadexApp() {
             initialCandidateName={candidateName || currentUser?.name || ''}
             institutionLevel={currentUser?.institutionLevel}
             errorMessage={briefingError}
+            conflictingSession={conflictingSession}
             isStarting={isStartingExam}
             onBack={() => {
               setBriefingError(null);
+              setConflictingSession(null);
               setRoute('catalog');
             }}
             onStart={handleStartExam}
+            onResumeConflictingSession={handleResumeServerSession}
           />
         )}
 
@@ -535,7 +682,6 @@ function AcadexApp() {
       {showSecurityModal && currentUser && (
         <AccountSecurityModal
           user={currentUser}
-          initialRecoveryKey={freshRecoveryKey}
           onUserUpdated={(updatedUser) => setCurrentUser(updatedUser)}
           onClose={() => setShowSecurityModal(false)}
         />
@@ -559,7 +705,7 @@ function AcadexApp() {
               type="button"
               onClick={() => {
                 setGlobalError(null);
-                setActiveSession(loadActiveSession());
+                refreshActiveServerSessions(currentUser);
                 refreshExams();
                 setRoute('catalog');
               }}

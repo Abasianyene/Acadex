@@ -10,11 +10,17 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
-import type { AccountCategory, InstitutionLevel, UserAccount } from '../types/exam';
+import type {
+  AccountCategory,
+  InstitutionJoinPolicy,
+  InstitutionLevel,
+  UserAccount,
+} from '../types/exam';
 import {
   ApiError,
   loginAccount,
   lookupInstitutionDomainHint,
+  requestPasswordResetApi,
   resetPasswordWithRecoveryApi,
   signupIndividual,
   signupInstitution,
@@ -23,7 +29,7 @@ import { INSTITUTION_TIER_PROFILES } from '../utils/institutionProfile';
 
 interface AuthViewProps {
   initialMode?: 'login' | 'signup';
-  onAuthenticated: (user: UserAccount, recoveryKey?: string) => void;
+  onAuthenticated: (user: UserAccount) => void;
   onContinueAsGuest: () => void;
 }
 
@@ -33,14 +39,18 @@ export function AuthView({
   onContinueAsGuest,
 }: AuthViewProps) {
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'reset'>(initialMode);
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
   const [accountCategory, setAccountCategory] = useState<AccountCategory>('individual');
   const [individualRole, setIndividualRole] = useState<'student' | 'teacher'>('student');
 
   const [name, setName] = useState('');
   const [institutionName, setInstitutionName] = useState('');
   const [institutionLevel, setInstitutionLevel] = useState<InstitutionLevel>('tertiary');
+  const [joinPolicy, setJoinPolicy] = useState<InstitutionJoinPolicy>('approval_required');
   const [domain, setDomain] = useState('');
   const [institutionCode, setInstitutionCode] = useState('');
+  const [studentRegNo, setStudentRegNo] = useState('');
+  const [departmentOrClass, setDepartmentOrClass] = useState('');
   const [email, setEmail] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
   const [password, setPassword] = useState('');
@@ -50,7 +60,10 @@ export function AuthView({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [recognizedSchool, setRecognizedSchool] = useState<string | null>(null);
+  const [recognizedSchool, setRecognizedSchool] = useState<{
+    institutionName: string;
+    joinPolicy?: InstitutionJoinPolicy | null;
+  } | null>(null);
 
   useEffect(() => {
     const trimmed = email.trim().toLowerCase();
@@ -62,9 +75,13 @@ export function AuthView({
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const schoolName = await lookupInstitutionDomainHint(trimmed);
+      const hint = await lookupInstitutionDomainHint(trimmed);
       if (!cancelled) {
-        setRecognizedSchool(schoolName);
+        setRecognizedSchool(
+          hint.institutionName
+            ? { institutionName: hint.institutionName, joinPolicy: hint.joinPolicy }
+            : null
+        );
       }
     }, 220);
 
@@ -81,6 +98,12 @@ export function AuthView({
 
   const switchMode = (nextMode: 'login' | 'signup' | 'reset') => {
     setAuthMode(nextMode);
+    if (nextMode === 'reset') {
+      setResetStep('request');
+      setRecoveryCode('');
+      setPassword('');
+      setConfirmPassword('');
+    }
     setErrorMessage(null);
     setStatusMessage(null);
   };
@@ -121,9 +144,27 @@ export function AuthView({
     }
 
     if (authMode === 'reset') {
+      if (resetStep === 'request') {
+        setIsSubmitting(true);
+        try {
+          const res = await requestPasswordResetApi(trimmedEmail);
+          setResetStep('confirm');
+          setStatusMessage(res.message);
+        } catch (err) {
+          setErrorMessage(
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to send reset code right now. Please try again.'
+          );
+        } finally {
+          setIsSubmitting(false);
+        }
+        return;
+      }
+
       const cleanCode = recoveryCode.trim().toUpperCase();
       if (!cleanCode) {
-        setErrorMessage('Enter your personal recovery key or institution admin reset code.');
+        setErrorMessage('Enter the 6-digit verification code sent to your email.');
         return;
       }
       if (!hasMinLength || !hasLetter || !hasNumber) {
@@ -147,13 +188,14 @@ export function AuthView({
         setPassword('');
         setConfirmPassword('');
         setRecoveryCode('');
+        setResetStep('request');
         setAuthMode('login');
         setStatusMessage('Password reset successfully. Sign in with your new password.');
       } catch (err) {
         setErrorMessage(
           err instanceof ApiError
             ? err.message
-            : 'Unable to reset password. Verify your email and recovery code.'
+            : 'Unable to reset password. Verify your email and verification code.'
         );
       } finally {
         setIsSubmitting(false);
@@ -192,8 +234,9 @@ export function AuthView({
           password,
           domain: domain.trim() || undefined,
           institutionLevel,
+          joinPolicy,
         });
-        onAuthenticated(res.user, res.recoveryKey);
+        onAuthenticated(res.user);
       } catch (err) {
         setErrorMessage(
           err instanceof ApiError
@@ -219,8 +262,10 @@ export function AuthView({
         password,
         role: individualRole,
         institutionCode: institutionCode.trim() || undefined,
+        studentRegNo: studentRegNo.trim() || undefined,
+        departmentOrClass: departmentOrClass.trim() || undefined,
       });
-      onAuthenticated(res.user, res.recoveryKey);
+      onAuthenticated(res.user);
     } catch (err) {
       setErrorMessage(
         err instanceof ApiError ? err.message : 'Unable to create account right now.'
@@ -391,10 +436,13 @@ export function AuthView({
               </div>
             ) : (
               <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
-                <div className="font-semibold text-slate-900">Reset Your Password</div>
+                <div className="font-semibold text-slate-900">
+                  {resetStep === 'request' ? 'Forgot Your Password?' : 'Reset Your Password'}
+                </div>
                 <p>
-                  Enter your personal recovery key (issued at signup) or a 15-minute reset code
-                  generated by your Institution Administrator.
+                  {resetStep === 'request'
+                    ? 'Enter your account email address and we will send a 6-digit verification code to reset your password.'
+                    : 'Enter the 6-digit verification code sent to your email (valid for 15 minutes) and choose a new password.'}
                 </p>
               </div>
             )}
@@ -461,6 +509,48 @@ export function AuthView({
                       onChange={(e) => setInstitutionCode(e.target.value.toUpperCase())}
                       placeholder="ACX-XXXX-XXXX"
                       className="w-full h-10 px-3.5 text-sm font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-brand-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="auth-reg-no"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      {individualRole === 'teacher'
+                        ? 'Staff ID (optional)'
+                        : 'Student ID / Matric No. (optional)'}
+                    </label>
+                    <input
+                      id="auth-reg-no"
+                      type="text"
+                      maxLength={40}
+                      value={studentRegNo}
+                      onChange={(e) => setStudentRegNo(e.target.value)}
+                      placeholder={
+                        individualRole === 'teacher' ? 'e.g., STF-1042' : 'e.g., CSC/2025/014'
+                      }
+                      className="w-full h-10 px-3.5 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:font-sans focus:outline-none focus:border-brand-600"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="auth-dept-class"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Class / Department (optional)
+                    </label>
+                    <input
+                      id="auth-dept-class"
+                      type="text"
+                      maxLength={60}
+                      value={departmentOrClass}
+                      onChange={(e) => setDepartmentOrClass(e.target.value)}
+                      placeholder="e.g., JSS 2 / 200 Level CS"
+                      className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
                     />
                   </div>
                 </div>
@@ -562,6 +652,31 @@ export function AuthView({
                     />
                   </div>
                 </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="auth-join-policy"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Member Verification Policy
+                  </label>
+                  <select
+                    id="auth-join-policy"
+                    value={joinPolicy}
+                    onChange={(e) => setJoinPolicy(e.target.value as InstitutionJoinPolicy)}
+                    className="w-full h-10 px-3 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:border-brand-600"
+                  >
+                    <option value="approval_required">
+                      Admin Approval Required (whitelist auto-approves)
+                    </option>
+                    <option value="roster_only">
+                      Roster Whitelist Only (strict pre-approved emails)
+                    </option>
+                    <option value="open">
+                      Open Join (join code or matching domain auto-approves)
+                    </option>
+                  </select>
+                </div>
               </div>
             )}
 
@@ -591,21 +706,56 @@ export function AuthView({
                   <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>
                     {authMode === 'signup'
-                      ? `School domain recognized: ${recognizedSchool} — your account will link automatically.`
-                      : `Recognized school domain: ${recognizedSchool}`}
+                      ? recognizedSchool.joinPolicy === 'open'
+                        ? `School domain recognized: ${recognizedSchool.institutionName} — your account will link automatically.`
+                        : recognizedSchool.joinPolicy === 'roster_only'
+                          ? `School domain recognized: ${recognizedSchool.institutionName} — roster whitelist required to auto-link.`
+                          : `School domain recognized: ${recognizedSchool.institutionName} — your membership will await administrator approval unless whitelisted.`
+                      : `Recognized school domain: ${recognizedSchool.institutionName}`}
                   </span>
                 </div>
               )}
             </div>
 
-            {authMode === 'reset' && (
+            {authMode === 'reset' && resetStep === 'confirm' && (
               <div className="space-y-1.5">
-                <label
-                  htmlFor="auth-recovery-code"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Recovery Key or Admin Reset Code
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="auth-recovery-code"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Email Verification Code
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={async () => {
+                      const trimmedEmail = email.trim().toLowerCase();
+                      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
+                        setErrorMessage('Please enter a valid email address first.');
+                        return;
+                      }
+                      setErrorMessage(null);
+                      setStatusMessage(null);
+                      setIsSubmitting(true);
+                      try {
+                        const res = await requestPasswordResetApi(trimmedEmail);
+                        setStatusMessage(res.message);
+                      } catch (err) {
+                        setErrorMessage(
+                          err instanceof ApiError
+                            ? err.message
+                            : 'Unable to resend verification code.'
+                        );
+                      } finally {
+                        setIsSubmitting(false);
+                      }
+                    }}
+                    className="text-xs font-medium text-brand-700 hover:text-brand-800 underline underline-offset-4 disabled:opacity-60"
+                  >
+                    Resend code
+                  </button>
+                </div>
                 <input
                   id="auth-recovery-code"
                   type="text"
@@ -613,58 +763,60 @@ export function AuthView({
                   maxLength={64}
                   value={recoveryCode}
                   onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())}
-                  placeholder="ACX-REC-XXXX-XXXX or 8-character reset code"
+                  placeholder="Enter 6-digit code from your email"
                   className="w-full h-10 px-3.5 text-sm font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-brand-600"
                 />
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="auth-password"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  {authMode === 'reset' ? 'New Password' : 'Password'}
-                </label>
-                {authMode === 'login' && (
+            {(authMode !== 'reset' || resetStep === 'confirm') && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {authMode === 'reset' ? 'New Password' : 'Password'}
+                  </label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('reset')}
+                      className="text-xs font-medium text-brand-700 hover:text-brand-800 underline underline-offset-4"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                    maxLength={128}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={authMode === 'login' ? 'Enter your password' : 'Minimum 8 characters'}
+                    className="w-full h-10 pl-3.5 pr-10 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                  />
                   <button
                     type="button"
-                    onClick={() => switchMode('reset')}
-                    className="text-xs font-medium text-brand-700 hover:text-brand-800 underline underline-offset-4"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
                   >
-                    Forgot password?
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
                   </button>
-                )}
+                </div>
               </div>
-              <div className="relative">
-                <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                  maxLength={128}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={authMode === 'login' ? 'Enter your password' : 'Minimum 8 characters'}
-                  className="w-full h-10 pl-3.5 pr-10 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="w-4 h-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
+            )}
 
-            {(authMode === 'signup' || authMode === 'reset') && (
+            {(authMode === 'signup' || (authMode === 'reset' && resetStep === 'confirm')) && (
               <>
                 <div className="space-y-1.5">
                   <label
@@ -735,7 +887,9 @@ export function AuthView({
                 {isSubmitting
                   ? 'Please wait...'
                   : authMode === 'reset'
-                    ? 'Reset Password'
+                    ? resetStep === 'request'
+                      ? 'Send Reset Code'
+                      : 'Reset Password'
                     : authMode === 'login'
                       ? `Sign In as ${
                           accountCategory === 'institution' ? 'Institution' : 'Individual'
@@ -748,11 +902,36 @@ export function AuthView({
             </button>
 
             {authMode === 'reset' && (
-              <div className="text-center">
+              <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
+                {resetStep === 'request' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetStep('confirm');
+                      setErrorMessage(null);
+                      setStatusMessage(null);
+                    }}
+                    className="font-medium text-brand-700 hover:text-brand-800 underline underline-offset-4"
+                  >
+                    Already have a verification code?
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetStep('request');
+                      setErrorMessage(null);
+                      setStatusMessage(null);
+                    }}
+                    className="font-medium text-brand-700 hover:text-brand-800 underline underline-offset-4"
+                  >
+                    Request a new code
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className="text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-4"
+                  className="font-medium text-slate-600 hover:text-slate-900 underline underline-offset-4"
                 >
                   Back to Log In
                 </button>

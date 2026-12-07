@@ -25,6 +25,7 @@ import type {
   QuestionCheckFeedback,
   QuestionResult,
   ResultReleaseMode,
+  ServerActiveSessionPayload,
   UserAccount,
   UserRole,
 } from '../src/types/exam.ts';
@@ -42,6 +43,7 @@ import {
   verifyPassword,
 } from './security.ts';
 import {
+  deletePasswordResetTokensByUserDb,
   getPasswordResetTokenDb,
   insertAuditLogDb,
   listAuditLogsByInstitutionDb,
@@ -78,6 +80,9 @@ export interface StoredUser {
   membershipStatus: MembershipStatus;
   studentRegNo?: string;
   departmentOrClass?: string;
+  emailVerified: boolean;
+  verificationCodeHash?: string;
+  verificationExpiresAt?: number;
   customGradingSystem?: CustomGradingSystem;
   recoveryKeyHash?: string;
   createdAt: string;
@@ -170,6 +175,9 @@ function persistUser(user: StoredUser): void {
     membership_status: user.membershipStatus,
     student_reg_no: user.studentRegNo ?? null,
     department_or_class: user.departmentOrClass ?? null,
+    email_verified: user.emailVerified ? 1 : 0,
+    verification_code_hash: user.verificationCodeHash ?? null,
+    verification_expires_at: user.verificationExpiresAt ?? null,
     custom_grading_json: user.customGradingSystem ? JSON.stringify(user.customGradingSystem) : null,
     recovery_key_hash: user.recoveryKeyHash ?? null,
     created_at: user.createdAt,
@@ -314,6 +322,9 @@ function hydrateStoreFromDatabase(): void {
       membershipStatus: normalizeMembershipStatus(row.membership_status),
       studentRegNo: row.student_reg_no ?? undefined,
       departmentOrClass: row.department_or_class ?? undefined,
+      emailVerified: Boolean(row.email_verified),
+      verificationCodeHash: row.verification_code_hash ?? undefined,
+      verificationExpiresAt: row.verification_expires_at ?? undefined,
       customGradingSystem: row.custom_grading_json
         ? (JSON.parse(row.custom_grading_json) as CustomGradingSystem)
         : undefined,
@@ -407,6 +418,7 @@ export function toPublicUser(user: StoredUser): UserAccount {
     membershipStatus: user.institutionId ? user.membershipStatus : 'approved',
     studentRegNo: user.studentRegNo,
     departmentOrClass: user.departmentOrClass,
+    emailVerified: user.emailVerified,
     gradingSystem,
     hasCustomTeacherGrading: Boolean(user.role === 'teacher' && user.customGradingSystem),
     hasRecoveryKey: Boolean(user.recoveryKeyHash),
@@ -508,6 +520,7 @@ export function createIndividualUser(params: {
     membershipStatus: params.institutionId ? (params.membershipStatus ?? 'pending') : 'approved',
     studentRegNo: params.studentRegNo || undefined,
     departmentOrClass: params.departmentOrClass || undefined,
+    emailVerified: false,
     recoveryKeyHash: hashPassword(recoveryKey),
     createdAt: new Date().toISOString(),
   };
@@ -571,6 +584,7 @@ export function createInstitutionAccount(params: {
     accountCategory: 'institution',
     institutionId: instId,
     membershipStatus: 'approved',
+    emailVerified: false,
     recoveryKeyHash: hashPassword(recoveryKey),
     createdAt: new Date().toISOString(),
   };
@@ -640,6 +654,47 @@ export function updateUserAcademicProfile(
   }
   persistUser(user);
   return user;
+}
+
+export function issueEmailVerificationCode(user: StoredUser): { code: string; expiresAt: string } {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i += 1) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  const expiresAtMs = Date.now() + 15 * 60 * 1000;
+  user.verificationCodeHash = hashSecretToken(code);
+  user.verificationExpiresAt = expiresAtMs;
+  persistUser(user);
+  return {
+    code,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+  };
+}
+
+export function verifyUserEmailWithCode(
+  user: StoredUser,
+  code: string
+): { ok: boolean; error?: string } {
+  const clean = code.trim().toUpperCase();
+  if (!clean) {
+    return { ok: false, error: 'Verification code is required.' };
+  }
+  if (!user.verificationCodeHash || !user.verificationExpiresAt) {
+    return { ok: false, error: 'No active verification code found. Request a new code first.' };
+  }
+  if (Date.now() > user.verificationExpiresAt) {
+    return { ok: false, error: 'Verification code has expired. Request a new code.' };
+  }
+  if (hashSecretToken(clean) !== user.verificationCodeHash) {
+    return { ok: false, error: 'Invalid verification code.' };
+  }
+  user.emailVerified = true;
+  user.verificationCodeHash = undefined;
+  user.verificationExpiresAt = undefined;
+  persistUser(user);
+  return { ok: true };
 }
 
 export function approveOrUpdateInstitutionMember(params: {
@@ -787,6 +842,7 @@ export function getInstitutionSummary(institutionId: string): InstitutionSummary
         membershipStatus: user.role === 'institution' ? 'approved' : user.membershipStatus,
         studentRegNo: user.studentRegNo,
         departmentOrClass: user.departmentOrClass,
+        emailVerified: user.emailVerified,
         joinedAt: user.createdAt,
       });
     }
@@ -901,6 +957,22 @@ export function createMemberResetCode(
   };
 }
 
+export function createEmailPasswordResetCode(
+  email: string
+): { user: StoredUser; code: string; expiresAt: string } | null {
+  const user = usersByEmail.get(email.trim().toLowerCase());
+  if (!user) return null;
+  deletePasswordResetTokensByUserDb(user.id);
+  const code = String(crypto.randomInt(100000, 1000000));
+  const expiresAtMs = Date.now() + 15 * 60 * 1000;
+  savePasswordResetTokenDb(hashSecretToken(code), user.id, expiresAtMs);
+  return {
+    user,
+    code,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+  };
+}
+
 export function resetPasswordWithRecovery(params: {
   email: string;
   recoveryOrResetCode: string;
@@ -909,7 +981,7 @@ export function resetPasswordWithRecovery(params: {
   const user = usersByEmail.get(params.email);
   const rawCode = params.recoveryOrResetCode.trim().toUpperCase();
   if (!user || !rawCode) {
-    return { error: 'Invalid email address or recovery code.' };
+    return { error: 'Invalid email address or verification code.' };
   }
 
   let authorized = false;
@@ -932,7 +1004,7 @@ export function resetPasswordWithRecovery(params: {
   }
 
   if (!authorized) {
-    return { error: 'Invalid or expired recovery key / reset code.' };
+    return { error: 'Invalid or expired verification code.' };
   }
 
   if (tokenHashToConsume) {
@@ -999,10 +1071,21 @@ export function rotateExamEntryCode(examId: string): string {
 
 export function setExamEntryReleaseState(
   exam: Exam,
-  released: boolean
+  released: boolean,
+  windowMinutes?: number
 ): Exam | null {
   if (!exam.isCustom) return null;
   exam.entryCodeReleased = released;
+  if (released && typeof windowMinutes === 'number' && Number.isFinite(windowMinutes) && windowMinutes > 0) {
+    const cleanMinutes = Math.min(480, Math.max(1, Math.round(windowMinutes)));
+    exam.entryCodeWindowMinutes = cleanMinutes;
+    exam.entryCodeExpiresAt = new Date(Date.now() + cleanMinutes * 60 * 1000).toISOString();
+  } else if (!released) {
+    exam.entryCodeExpiresAt = undefined;
+  } else if (windowMinutes === 0) {
+    exam.entryCodeWindowMinutes = undefined;
+    exam.entryCodeExpiresAt = undefined;
+  }
   customExams.set(exam.id, exam);
   const code = examEntryCodes.get(exam.id) ?? null;
   saveCustomExamDb(exam.id, JSON.stringify(exam), code, exam.createdAt);
@@ -1063,6 +1146,16 @@ export function checkExamLaunchEligibility(
         error:
           'Entry for this assessment is currently locked by the lecturer or school. Please wait until it is released right before exam start.',
       };
+    }
+    if (exam.requiresEntryCode && exam.entryCodeExpiresAt) {
+      const expMs = Date.parse(exam.entryCodeExpiresAt);
+      if (Number.isFinite(expMs) && now > expMs) {
+        return {
+          allowed: false,
+          status: 403,
+          error: `The entry code release window closed at ${new Date(expMs).toLocaleTimeString()}. Ask your lecturer or school administrator to re-release entry.`,
+        };
+      }
     }
     if (exam.availableFrom) {
       const openMs = Date.parse(exam.availableFrom);
@@ -1180,6 +1273,8 @@ export function sanitizeExamForUser(exam: Exam, user: StoredUser | null): Exam {
       ...exam,
       institutionName: instName,
       entryCodeReleased,
+      entryCodeWindowMinutes: exam.entryCodeWindowMinutes,
+      entryCodeExpiresAt: exam.entryCodeExpiresAt,
       resultReleaseMode,
       resultsPublished,
       hasAnswerKey: true,
@@ -1193,6 +1288,8 @@ export function sanitizeExamForUser(exam: Exam, user: StoredUser | null): Exam {
     ...exam,
     institutionName: instName,
     entryCodeReleased,
+    entryCodeWindowMinutes: exam.entryCodeWindowMinutes,
+    entryCodeExpiresAt: exam.entryCodeExpiresAt,
     resultReleaseMode,
     resultsPublished,
     hasAnswerKey: false,
@@ -1397,6 +1494,23 @@ export function validateAndBuildExam(
     typeof raw.entryCodeReleased === 'boolean'
       ? raw.entryCodeReleased
       : existingExam?.entryCodeReleased ?? true;
+  const rawWindowMins = Number(raw.entryCodeWindowMinutes);
+  const entryCodeWindowMinutes =
+    requiresEntryCode && Number.isFinite(rawWindowMins) && rawWindowMins > 0
+      ? Math.min(480, Math.max(1, Math.round(rawWindowMins)))
+      : undefined;
+  let entryCodeExpiresAt: string | undefined;
+  if (requiresEntryCode && entryCodeReleased && entryCodeWindowMinutes) {
+    if (
+      existingExam?.entryCodeReleased &&
+      existingExam.entryCodeWindowMinutes === entryCodeWindowMinutes &&
+      existingExam.entryCodeExpiresAt
+    ) {
+      entryCodeExpiresAt = existingExam.entryCodeExpiresAt;
+    } else {
+      entryCodeExpiresAt = new Date(Date.now() + entryCodeWindowMinutes * 60 * 1000).toISOString();
+    }
+  }
   const requestedEntryCode = sanitizeString(raw.entryCode, 24)
     .toUpperCase()
     .replace(/[^A-Z0-9-]/g, '');
@@ -1473,10 +1587,12 @@ export function validateAndBuildExam(
     passingScore: Math.round(passingScore),
     questions: sanitizedQuestions,
     isCustom: true,
-    tabSwitchDetection: mode === 'exam' ? Boolean(raw.tabSwitchDetection) : false,
+    tabSwitchDetection: mode === 'exam',
     requireFullscreenPrompt: mode === 'exam' ? Boolean(raw.requireFullscreenPrompt) : false,
     requiresEntryCode,
     entryCodeReleased,
+    entryCodeWindowMinutes,
+    entryCodeExpiresAt,
     resultReleaseMode,
     resultsPublished,
     availableFrom,
@@ -1605,6 +1721,42 @@ export function discardServerSession(sessionId: string): void {
   sess.updatedAtMs = Date.now();
   persistExamSession(sess);
   serverSessions.delete(sessionId);
+}
+
+export function buildHydratedActiveSessionPayload(
+  session: ServerExamSession,
+  user: StoredUser | null
+): ServerActiveSessionPayload | null {
+  const rawExam = getRawExamById(session.examId);
+  if (!rawExam || !canUserAccessExam(rawExam, user)) return null;
+  const sanitized = sanitizeExamForUser(rawExam, user);
+  const questionMap = new Map(sanitized.questions.map((q) => [q.id, q]));
+  const orderedQuestions: Question[] = [];
+  for (const qId of session.questionIds) {
+    const q = questionMap.get(qId);
+    if (q) orderedQuestions.push(q);
+  }
+  for (const q of sanitized.questions) {
+    if (!orderedQuestions.some((item) => item.id === q.id)) {
+      orderedQuestions.push(q);
+    }
+  }
+  const now = Date.now();
+  return {
+    sessionId: session.sessionId,
+    examId: session.examId,
+    startedAt: session.startedAtIso,
+    expiresAt: new Date(session.expiresAtMs).toISOString(),
+    serverNow: new Date(now).toISOString(),
+    secondsRemaining: Math.max(0, Math.ceil((session.expiresAtMs - now) / 1000)),
+    currentIndex: session.currentIndex,
+    tabSwitchCount: session.tabSwitchCount,
+    answers: session.answers,
+    textAnswers: session.textAnswers,
+    flaggedIds: session.flaggedIds,
+    exam: sanitized,
+    questions: orderedQuestions,
+  };
 }
 
 export function evaluateQuestionServer(
@@ -1833,11 +1985,17 @@ export async function gradeAndStoreSubmission(params: {
 
   let startedAt = new Date().toISOString();
   let verifiedDuration = Math.max(1, Math.min(exam.durationMinutes * 60, params.durationSecondsUsed));
+  let serverTabSwitches = 0;
 
   if (sessionId) {
     const serverSess = serverSessions.get(sessionId);
-    if (serverSess && serverSess.examId === exam.id) {
+    if (
+      serverSess &&
+      serverSess.examId === exam.id &&
+      (!serverSess.userId || serverSess.userId === user?.id)
+    ) {
       startedAt = serverSess.startedAtIso;
+      serverTabSwitches = serverSess.tabSwitchCount ?? 0;
       const elapsedServer = Math.max(1, Math.round((Date.now() - serverSess.startedAtMs) / 1000));
       verifiedDuration = Math.min(exam.durationMinutes * 60, elapsedServer);
       serverSess.status = 'submitted';
@@ -1846,6 +2004,13 @@ export async function gradeAndStoreSubmission(params: {
       serverSessions.delete(sessionId);
     }
   }
+
+  const clientTabSwitches =
+    typeof tabSwitchCount === 'number' && Number.isFinite(tabSwitchCount)
+      ? Math.max(0, Math.floor(tabSwitchCount))
+      : 0;
+  const verifiedTabSwitchCount =
+    exam.mode === 'exam' ? Math.max(clientTabSwitches, serverTabSwitches) : undefined;
 
   const examAuthor = exam.createdById ? usersById.get(exam.createdById) : undefined;
   const resultReleaseMode: ResultReleaseMode = exam.resultReleaseMode ?? 'immediate';
@@ -1879,7 +2044,7 @@ export async function gradeAndStoreSubmission(params: {
     maxPoints,
     passingScore: exam.passingScore,
     passed: scorePercentage >= exam.passingScore,
-    tabSwitchCount,
+    tabSwitchCount: verifiedTabSwitchCount,
     questionSnapshot: orderedQuestions,
     results,
   };

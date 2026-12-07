@@ -2,16 +2,28 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { UserRole } from '../src/types/exam.ts';
 import {
+  getAppSettingDb,
   loadActiveSessionsDb,
   removeSessionDb,
   removeUserSessionsDb,
   saveSessionDb,
+  setAppSettingDb,
 } from './db.ts';
 
-const ENV_SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : null;
+function resolveSessionSigningSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  const stored = getAppSettingDb('session_signing_secret');
+  if (stored && stored.length >= 32) {
+    return stored;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  setAppSettingDb('session_signing_secret', generated);
+  return generated;
+}
+
+const SESSION_SIGNING_SECRET = resolveSessionSigningSecret();
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -104,36 +116,29 @@ export function createAuthToken(userId: string, role: UserRole): string {
     expires_at: expiresAt,
   });
 
-  if (ENV_SESSION_SECRET) {
-    const hmac = crypto
-      .createHmac('sha256', ENV_SESSION_SECRET)
-      .update(`${payload}.${validator}`)
-      .digest('base64url');
-    return `${payload}.${validator}.${hmac}`;
-  }
-
-  return `${payload}.${validator}`;
+  const hmac = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(`${payload}.${validator}`)
+    .digest('base64url');
+  return `${payload}.${validator}.${hmac}`;
 }
 
 export function verifyAuthToken(token: string): TokenSession | null {
   if (!token || typeof token !== 'string' || token.length > 1024) return null;
   const parts = token.split('.');
-  if (parts.length < 2 || parts.length > 3) return null;
+  if (parts.length !== 3) return null;
 
   const [payloadPart, validatorPart, hmacPart] = parts;
-  if (!payloadPart || !validatorPart) return null;
+  if (!payloadPart || !validatorPart || !hmacPart) return null;
 
-  if (ENV_SESSION_SECRET) {
-    if (!hmacPart) return null;
-    const expectedHmac = crypto
-      .createHmac('sha256', ENV_SESSION_SECRET)
-      .update(`${payloadPart}.${validatorPart}`)
-      .digest('base64url');
-    const sigBuf = Buffer.from(hmacPart);
-    const expectedBuf = Buffer.from(expectedHmac);
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-      return null;
-    }
+  const expectedHmac = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(`${payloadPart}.${validatorPart}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(hmacPart);
+  const expectedBuf = Buffer.from(expectedHmac);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
   }
 
   try {

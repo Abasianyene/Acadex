@@ -55,6 +55,7 @@ export interface UserAccount {
   membershipStatus?: MembershipStatus;
   studentRegNo?: string;
   departmentOrClass?: string;
+  emailVerified?: boolean;
   gradingSystem?: CustomGradingSystem;
   hasCustomTeacherGrading?: boolean;
   hasRecoveryKey?: boolean;
@@ -69,6 +70,7 @@ export interface InstitutionMember {
   membershipStatus: MembershipStatus;
   studentRegNo?: string;
   departmentOrClass?: string;
+  emailVerified?: boolean;
   joinedAt: string;
 }
 
@@ -151,6 +153,8 @@ export interface Exam {
   requireFullscreenPrompt?: boolean;
   requiresEntryCode?: boolean;
   entryCodeReleased?: boolean;
+  entryCodeWindowMinutes?: number;
+  entryCodeExpiresAt?: string;
   entryCode?: string;
   canViewEntryCode?: boolean;
   resultReleaseMode?: ResultReleaseMode;
@@ -193,9 +197,26 @@ export interface ActiveExamSession {
   currentIndex: number;
   startedAt: string;
   expiresAt?: string;
+  serverNow?: string;
   secondsLeft: number;
   lastSavedAt: number;
   tabSwitchCount: number;
+}
+
+export interface ServerActiveSessionPayload {
+  sessionId: string;
+  examId: string;
+  startedAt: string;
+  expiresAt: string;
+  serverNow: string;
+  secondsRemaining: number;
+  currentIndex: number;
+  tabSwitchCount: number;
+  answers: Record<string, string[]>;
+  textAnswers: Record<string, string>;
+  flaggedIds: string[];
+  exam: Exam;
+  questions: Question[];
 }
 
 export interface QuestionCheckFeedback {
