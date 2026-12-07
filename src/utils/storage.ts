@@ -1,76 +1,20 @@
-import { SEED_EXAMS } from '../data/seedExams';
-import {
+import type {
   ActiveExamSession,
+  CompiledExamColumn,
+  CompiledStudentRow,
+  CustomGradingSystem,
   Exam,
   ExamAttempt,
-  ExamSessionConfig,
+  InstitutionLevel,
   Question,
-  QuestionResult,
   TopicMastery,
   WorkspaceRole,
 } from '../types/exam';
+import { formatOrdinalRank, getTertiaryDegreeClass } from './institutionProfile';
 
-const CUSTOM_EXAMS_KEY = 'acadex_custom_exams_v1';
-const ATTEMPTS_KEY = 'acadex_exam_attempts_v1';
 const CANDIDATE_NAME_KEY = 'acadex_candidate_name_v1';
 const ACTIVE_SESSION_KEY = 'acadex_active_session_v1';
 const WORKSPACE_ROLE_KEY = 'acadex_workspace_role_v1';
-
-export function loadCustomExams(): Exam[] {
-  try {
-    const raw = localStorage.getItem(CUSTOM_EXAMS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveCustomExams(exams: Exam[]): void {
-  try {
-    localStorage.setItem(CUSTOM_EXAMS_KEY, JSON.stringify(exams));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function getAllExams(): Exam[] {
-  const custom = loadCustomExams();
-  return [...custom, ...SEED_EXAMS];
-}
-
-export function loadAttempts(): ExamAttempt[] {
-  try {
-    const raw = localStorage.getItem(ATTEMPTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveAttempt(attempt: ExamAttempt): ExamAttempt[] {
-  const existing = loadAttempts();
-  const next = [attempt, ...existing];
-  try {
-    localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors
-  }
-  return next;
-}
-
-export function deleteAttempt(attemptId: string): ExamAttempt[] {
-  const next = loadAttempts().filter((item) => item.id !== attemptId);
-  try {
-    localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors
-  }
-  return next;
-}
 
 export function loadCandidateName(): string {
   try {
@@ -133,161 +77,6 @@ export function clearActiveSession(): void {
   }
 }
 
-function shuffleArray<T>(items: T[]): T[] {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
-export function prepareExamQuestions(exam: Exam, config: ExamSessionConfig): Question[] {
-  let questions = exam.questions.map((q) => ({
-    ...q,
-    options:
-      config.shuffleOptions && q.type !== 'boolean' && q.type !== 'short_answer'
-        ? shuffleArray(q.options)
-        : [...q.options],
-  }));
-
-  if (config.shuffleQuestions) {
-    questions = shuffleArray(questions);
-  }
-
-  return questions;
-}
-
-export function evaluateSingleQuestion(
-  question: Question,
-  selectedOptionIds: string[],
-  textAnswer: string,
-  flagged: boolean
-): QuestionResult {
-  if (question.type === 'short_answer') {
-    const normalizedInput = textAnswer.trim();
-    const accepted = question.acceptedAnswers ?? [];
-    const isCorrect =
-      normalizedInput.length > 0 &&
-      accepted.some((ans) => {
-        const cleanAccepted = ans.trim();
-        return question.caseSensitive
-          ? normalizedInput === cleanAccepted
-          : normalizedInput.toLowerCase() === cleanAccepted.toLowerCase();
-      });
-
-    return {
-      questionId: question.id,
-      selectedOptionIds: [],
-      textAnswer: textAnswer,
-      correctOptionIds: [],
-      acceptedAnswers: accepted,
-      isCorrect,
-      partialCredit: false,
-      pointsEarned: isCorrect ? question.points : 0,
-      maxPoints: question.points,
-      flagged,
-    };
-  }
-
-  const selected = [...selectedOptionIds].sort();
-  const expected = [...question.correctOptionIds].sort();
-  const exactMatch =
-    selected.length === expected.length && selected.every((val, idx) => val === expected[idx]);
-
-  let earned = 0;
-  let partialCredit = false;
-
-  if (exactMatch) {
-    earned = question.points;
-  } else if (question.type === 'multiple' && question.allowPartialCredit && expected.length > 0) {
-    const correctHits = selected.filter((id) => expected.includes(id)).length;
-    const wrongHits = selected.filter((id) => !expected.includes(id)).length;
-    const ratio = Math.max(0, (correctHits - wrongHits) / expected.length);
-    earned = Math.round(ratio * question.points * 10) / 10;
-    partialCredit = earned > 0 && earned < question.points;
-  }
-
-  return {
-    questionId: question.id,
-    selectedOptionIds,
-    correctOptionIds: question.correctOptionIds,
-    isCorrect: exactMatch,
-    partialCredit,
-    pointsEarned: earned,
-    maxPoints: question.points,
-    flagged,
-  };
-}
-
-export function gradeExamSubmission(params: {
-  exam: Exam;
-  questions: Question[];
-  answers: Record<string, string[]>;
-  textAnswers: Record<string, string>;
-  flaggedIds: Set<string>;
-  candidateName: string;
-  startedAt: string;
-  durationSecondsUsed: number;
-  tabSwitchCount?: number;
-}): ExamAttempt {
-  const {
-    exam,
-    questions,
-    answers,
-    textAnswers,
-    flaggedIds,
-    candidateName,
-    startedAt,
-    durationSecondsUsed,
-    tabSwitchCount,
-  } = params;
-
-  let pointsEarned = 0;
-  let maxPoints = 0;
-  let correctCount = 0;
-
-  const results: QuestionResult[] = questions.map((question) => {
-    const result = evaluateSingleQuestion(
-      question,
-      answers[question.id] ?? [],
-      textAnswers[question.id] ?? '',
-      flaggedIds.has(question.id)
-    );
-
-    pointsEarned += result.pointsEarned;
-    maxPoints += result.maxPoints;
-    if (result.isCorrect) correctCount += 1;
-
-    return result;
-  });
-
-  const roundedEarned = Math.round(pointsEarned * 10) / 10;
-  const scorePercentage = maxPoints > 0 ? Math.round((roundedEarned / maxPoints) * 100) : 0;
-
-  return {
-    id: `attempt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    examId: exam.id,
-    examTitle: exam.title,
-    subject: exam.subject,
-    mode: exam.mode,
-    candidateName: candidateName.trim() || 'Candidate',
-    startedAt,
-    completedAt: new Date().toISOString(),
-    durationSecondsUsed,
-    totalQuestions: questions.length,
-    correctCount,
-    scorePercentage,
-    pointsEarned: roundedEarned,
-    maxPoints,
-    passingScore: exam.passingScore,
-    passed: scorePercentage >= exam.passingScore,
-    tabSwitchCount,
-    questionSnapshot: questions,
-    results,
-  };
-}
-
 export function computeTopicMastery(attempt: ExamAttempt): TopicMastery[] {
   const resultMap = new Map(attempt.results.map((r) => [r.questionId, r]));
   const topicMap = new Map<
@@ -345,6 +134,9 @@ export function exportExamAsJson(exam: Exam): void {
 }
 
 export function parseImportedExamsJson(rawText: string): Exam[] {
+  if (rawText.length > 262144) {
+    throw new Error('File exceeds maximum allowed size (256 KB).');
+  }
   const parsed = JSON.parse(rawText);
   const candidates = Array.isArray(parsed) ? parsed : [parsed];
 
@@ -369,6 +161,7 @@ export function parseImportedExamsJson(rawText: string): Exam[] {
         q.type === 'multiple' ||
         q.type === 'boolean' ||
         q.type === 'short_answer' ||
+        q.type === 'theory' ||
         q.type === 'single'
           ? q.type
           : 'single';
@@ -376,34 +169,48 @@ export function parseImportedExamsJson(rawText: string): Exam[] {
       return {
         id: `q-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         type: qType,
-        prompt: q.prompt.trim(),
-        codeSnippet: typeof q.codeSnippet === 'string' ? q.codeSnippet : undefined,
-        options: Array.isArray(q.options) ? q.options : [],
+        prompt: q.prompt.trim().slice(0, 1200),
+        codeSnippet:
+          typeof q.codeSnippet === 'string' ? q.codeSnippet.slice(0, 2000) : undefined,
+        options: Array.isArray(q.options) ? q.options.slice(0, 6) : [],
         correctOptionIds: Array.isArray(q.correctOptionIds) ? q.correctOptionIds : [],
         acceptedAnswers: Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : undefined,
+        modelAnswer:
+          typeof q.modelAnswer === 'string' ? q.modelAnswer.slice(0, 3000) : undefined,
+        expectedKeywords: Array.isArray(q.expectedKeywords)
+          ? q.expectedKeywords
+              .filter((kw): kw is string => typeof kw === 'string')
+              .map((kw) => kw.trim().slice(0, 80))
+              .filter(Boolean)
+              .slice(0, 20)
+          : undefined,
         caseSensitive: Boolean(q.caseSensitive),
         allowPartialCredit: Boolean(q.allowPartialCredit),
-        points: typeof q.points === 'number' && q.points > 0 ? q.points : 1,
-        explanation: typeof q.explanation === 'string' ? q.explanation : '',
-        topic: typeof q.topic === 'string' && q.topic.trim() ? q.topic.trim() : 'General',
+        points: typeof q.points === 'number' && q.points > 0 ? Math.min(50, q.points) : 1,
+        explanation:
+          typeof q.explanation === 'string' ? q.explanation.slice(0, 1000) : '',
+        topic:
+          typeof q.topic === 'string' && q.topic.trim()
+            ? q.topic.trim().slice(0, 80)
+            : 'General',
       };
     });
 
     validExams.push({
       id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: item.title.trim(),
+      title: item.title.trim().slice(0, 160),
       subject:
         typeof item.subject === 'string' && item.subject.trim()
-          ? item.subject.trim()
+          ? item.subject.trim().slice(0, 80)
           : 'General',
       description:
         typeof item.description === 'string' && item.description.trim()
-          ? item.description.trim()
+          ? item.description.trim().slice(0, 600)
           : 'Imported Acadex assessment.',
       mode: item.mode === 'practice' ? 'practice' : 'exam',
       durationMinutes:
         typeof item.durationMinutes === 'number' && item.durationMinutes > 0
-          ? item.durationMinutes
+          ? Math.min(180, item.durationMinutes)
           : 15,
       passingScore:
         typeof item.passingScore === 'number' &&
@@ -423,7 +230,11 @@ export function parseImportedExamsJson(rawText: string): Exam[] {
 }
 
 function escapeCsvCell(value: string | number): string {
-  const str = String(value);
+  let str = String(value);
+  // Neutralize CSV formula injection (=, +, -, @, tab, CR)
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -472,6 +283,106 @@ export function exportAttemptsAsCsv(attempts: ExamAttempt[]): void {
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = `acadex-results-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
+export function exportCompiledBroadsheetAsCsv(params: {
+  institutionName: string;
+  institutionLevel: InstitutionLevel;
+  gradingSystem?: CustomGradingSystem;
+  exams: CompiledExamColumn[];
+  students: CompiledStudentRow[];
+  policy: 'best' | 'latest';
+}): void {
+  const { institutionName, institutionLevel, gradingSystem, exams, students, policy } = params;
+  const isTertiary = institutionLevel === 'tertiary';
+  const useGpa = gradingSystem ? gradingSystem.useGpa : isTertiary;
+  const gpaScaleMax = gradingSystem?.gpaScaleMax ?? 5;
+  const showPosition = gradingSystem ? gradingSystem.showClassPosition : !isTertiary;
+  const flagLabel = gradingSystem?.standingFlagLabel || (isTertiary ? 'Carryover' : 'Needs Review');
+  const learnerLabel = institutionLevel === 'primary' ? 'Pupil' : 'Student';
+  const courseOrSubjectSuffix = (ex: CompiledExamColumn) =>
+    isTertiary && ex.courseCode ? `${ex.courseCode} ${ex.examTitle}` : ex.examTitle;
+
+  const headers = [
+    `${learnerLabel} Name`,
+    `${learnerLabel} Email`,
+    ...(showPosition ? ['Position'] : []),
+    ...exams.map((ex) => `${courseOrSubjectSuffix(ex)} (${ex.lecturerName}) %`),
+    ...(useGpa
+      ? [
+          isTertiary ? 'Courses Passed' : 'Subjects Passed',
+          'Credit Units',
+          'Total Grade Points',
+          `GPA (${gpaScaleMax.toFixed(2)})`,
+        ]
+      : [
+          isTertiary ? 'Courses Passed' : 'Subjects Passed',
+          'Total Points Earned',
+          'Total Max Points',
+        ]),
+    `Compiled Average (${policy === 'best' ? 'Best Score' : 'Latest Attempt'}) %`,
+    'Grade',
+    'Remark',
+    useGpa ? 'Academic Standing' : 'Standing',
+  ];
+
+  const rows = students.map((student) => {
+    const failedCount = student.examsTaken - student.examsPassed;
+    const standingText = useGpa
+      ? failedCount > 0
+        ? `${flagLabel} (${failedCount})`
+        : getTertiaryDegreeClass(student.gpa, gpaScaleMax)
+      : failedCount > 0
+        ? `${flagLabel} (${failedCount})`
+        : gradingSystem?.standingPassLabel || 'Passed';
+
+    return [
+      student.candidateName,
+      student.candidateEmail || '',
+      ...(showPosition ? [formatOrdinalRank(student.rank)] : []),
+      ...exams.map((ex) => {
+        const cell = student.scoresByExam[ex.examId];
+        return cell ? `${cell.scorePercentage}% (${cell.letterGrade})` : '—';
+      }),
+      ...(useGpa
+        ? [
+            `${student.examsPassed}/${student.examsTaken}`,
+            student.totalCreditUnits,
+            student.totalGradePoints,
+            student.gpa.toFixed(2),
+          ]
+        : [
+            `${student.examsPassed}/${student.examsTaken}`,
+            student.totalPointsEarned,
+            student.totalMaxPoints,
+          ]),
+      student.compiledAverage,
+      student.letterGrade,
+      student.remark,
+      standingText,
+    ];
+  });
+
+  const csv = [headers, ...rows]
+    .map((row) => row.map((cell) => escapeCsvCell(cell)).join(','))
+    .join('\n');
+
+  const slug = institutionName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${slug || 'institution'}-${institutionLevel}-broadsheet-${new Date()
+    .toISOString()
+    .slice(0, 10)}.csv`;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);

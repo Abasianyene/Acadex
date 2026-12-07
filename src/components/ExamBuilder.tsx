@@ -1,12 +1,43 @@
 import { useState } from 'react';
 import { ArrowLeft, Check, Download, Plus, Trash2 } from 'lucide-react';
-import { Exam, ExamMode, Question, QuestionType } from '../types/exam';
+import type {
+  AssessmentCategory,
+  Exam,
+  ExamMode,
+  ExamVisibility,
+  InstitutionLevel,
+  Question,
+  QuestionType,
+} from '../types/exam';
+import { getInstitutionProfile } from '../utils/institutionProfile';
 import { exportExamAsJson } from '../utils/storage';
 
 interface ExamBuilderProps {
   initialExam?: Exam | null;
-  onSave: (exam: Exam) => void;
+  hasInstitution: boolean;
+  institutionName?: string;
+  institutionLevel?: InstitutionLevel;
+  isSaving?: boolean;
+  serverError?: string | null;
+  onSave: (exam: Exam) => Promise<void> | void;
   onCancel: () => void;
+}
+
+function toDateTimeLocalInput(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
+function fromDateTimeLocalInput(val: string): string | undefined {
+  if (!val.trim()) return undefined;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toISOString();
 }
 
 function createEmptyQuestion(index: number): Question {
@@ -24,6 +55,8 @@ function createEmptyQuestion(index: number): Question {
     ],
     correctOptionIds: ['a'],
     acceptedAnswers: [''],
+    modelAnswer: '',
+    expectedKeywords: [],
     caseSensitive: false,
     allowPartialCredit: false,
     points: 2,
@@ -31,19 +64,55 @@ function createEmptyQuestion(index: number): Question {
   };
 }
 
-export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps) {
+export function ExamBuilder({
+  initialExam,
+  hasInstitution,
+  institutionName,
+  institutionLevel,
+  isSaving = false,
+  serverError = null,
+  onSave,
+  onCancel,
+}: ExamBuilderProps) {
+  const tierProfile = getInstitutionProfile(institutionLevel);
+  const isTertiary = (institutionLevel ?? 'tertiary') === 'tertiary';
+
   const [title, setTitle] = useState(initialExam?.title ?? '');
   const [subject, setSubject] = useState(initialExam?.subject ?? '');
+  const [courseCode, setCourseCode] = useState(initialExam?.courseCode ?? '');
+  const [creditUnits, setCreditUnits] = useState(initialExam?.creditUnits ?? 3);
+  const [classLevel, setClassLevel] = useState(initialExam?.classLevel ?? '');
+  const [examTerm, setExamTerm] = useState(initialExam?.examTerm ?? '');
+  const [assessmentCategory, setAssessmentCategory] = useState<AssessmentCategory>(
+    initialExam?.assessmentCategory ?? 'exam'
+  );
   const [description, setDescription] = useState(initialExam?.description ?? '');
   const [mode, setMode] = useState<ExamMode>(initialExam?.mode ?? 'exam');
+  const [visibility, setVisibility] = useState<ExamVisibility>(
+    initialExam?.visibility ?? (hasInstitution ? 'institution' : 'public')
+  );
   const [durationMinutes, setDurationMinutes] = useState(initialExam?.durationMinutes ?? 15);
-  const [passingScore, setPassingScore] = useState(initialExam?.passingScore ?? 70);
+  const [passingScore, setPassingScore] = useState(
+    initialExam?.passingScore ?? (institutionLevel === 'primary' || institutionLevel === 'secondary' ? 50 : 70)
+  );
   const [tabSwitchDetection, setTabSwitchDetection] = useState(
     initialExam?.tabSwitchDetection ?? true
   );
   const [requireFullscreenPrompt, setRequireFullscreenPrompt] = useState(
     initialExam?.requireFullscreenPrompt ?? false
   );
+  const [requiresEntryCode, setRequiresEntryCode] = useState<boolean>(
+    initialExam?.requiresEntryCode ?? (initialExam?.mode ? initialExam.mode === 'exam' : true)
+  );
+  const [entryCodeTouched, setEntryCodeTouched] = useState(false);
+  const [customEntryCode, setCustomEntryCode] = useState(initialExam?.entryCode ?? '');
+  const [availableFrom, setAvailableFrom] = useState(
+    toDateTimeLocalInput(initialExam?.availableFrom)
+  );
+  const [availableUntil, setAvailableUntil] = useState(
+    toDateTimeLocalInput(initialExam?.availableUntil)
+  );
+  const [maxAttempts, setMaxAttempts] = useState<number>(initialExam?.maxAttempts ?? 0);
   const [questions, setQuestions] = useState<Question[]>(
     initialExam?.questions.length ? initialExam.questions : [createEmptyQuestion(1)]
   );
@@ -77,8 +146,19 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
             acceptedAnswers: q.acceptedAnswers?.length ? q.acceptedAnswers : [''],
           };
         }
+        if (nextType === 'theory') {
+          return {
+            ...q,
+            type: 'theory',
+            options: [],
+            correctOptionIds: [],
+            modelAnswer: q.modelAnswer ?? '',
+            expectedKeywords: q.expectedKeywords ?? [],
+            points: q.points < 5 ? 5 : q.points,
+          };
+        }
         const options =
-          q.type === 'boolean' || q.type === 'short_answer'
+          q.type === 'boolean' || q.type === 'short_answer' || q.type === 'theory'
             ? [
                 { id: 'a', text: '' },
                 { id: 'b', text: '' },
@@ -177,7 +257,28 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
         return null;
       }
 
-      if (q.type === 'short_answer') {
+      if (q.type === 'theory') {
+        const cleanedModel = (q.modelAnswer ?? '').trim();
+        if (!cleanedModel) {
+          setErrorMessage(
+            `Question ${i + 1} (Theory) requires a reference answer from the ${tierProfile.educatorSingular.toLowerCase()} for AI marking.`
+          );
+          return null;
+        }
+        const cleanedKeywords = (q.expectedKeywords ?? [])
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .slice(0, 20);
+        cleanedQuestions.push({
+          ...q,
+          codeSnippet: q.codeSnippet?.trim() ? q.codeSnippet : undefined,
+          options: [],
+          correctOptionIds: [],
+          acceptedAnswers: undefined,
+          modelAnswer: cleanedModel,
+          expectedKeywords: cleanedKeywords,
+        });
+      } else if (q.type === 'short_answer') {
         const cleanedAccepted = (q.acceptedAnswers ?? [])
           .map((item) => item.trim())
           .filter(Boolean);
@@ -193,6 +294,8 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
           options: [],
           correctOptionIds: [],
           acceptedAnswers: cleanedAccepted,
+          modelAnswer: undefined,
+          expectedKeywords: undefined,
         });
       } else {
         if (q.options.some((opt) => !opt.text.trim())) {
@@ -207,8 +310,17 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
           ...q,
           codeSnippet: q.codeSnippet?.trim() ? q.codeSnippet : undefined,
           acceptedAnswers: undefined,
+          modelAnswer: undefined,
+          expectedKeywords: undefined,
         });
       }
+    }
+
+    const fromIso = fromDateTimeLocalInput(availableFrom);
+    const untilIso = fromDateTimeLocalInput(availableUntil);
+    if (fromIso && untilIso && Date.parse(untilIso) <= Date.parse(fromIso)) {
+      setErrorMessage('Closing date and time must be later than the opening date and time.');
+      return null;
     }
 
     setErrorMessage(null);
@@ -216,29 +328,45 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
       id: initialExam?.id ?? `custom-${Date.now()}`,
       title: title.trim(),
       subject: subject.trim(),
+      courseCode: courseCode.trim().toUpperCase() || undefined,
+      creditUnits: Math.min(6, Math.max(1, Number(creditUnits) || 3)),
+      classLevel: classLevel.trim() || undefined,
+      examTerm: examTerm.trim() || undefined,
+      assessmentCategory: mode === 'practice' ? 'practice' : assessmentCategory,
       description:
         description.trim() || `${subject.trim()} assessment authored in Acadex.`,
       mode,
+      visibility: hasInstitution ? visibility : 'public',
       durationMinutes: Math.max(1, Number(durationMinutes) || 10),
       passingScore: Math.min(100, Math.max(1, Number(passingScore) || 70)),
       tabSwitchDetection: mode === 'exam' ? tabSwitchDetection : false,
       requireFullscreenPrompt: mode === 'exam' ? requireFullscreenPrompt : false,
+      requiresEntryCode,
+      entryCode:
+        requiresEntryCode && customEntryCode.trim().length > 0
+          ? customEntryCode.trim().toUpperCase()
+          : undefined,
+      availableFrom: fromIso,
+      availableUntil: untilIso,
+      maxAttempts: maxAttempts >= 1 ? Math.min(10, Math.floor(maxAttempts)) : undefined,
       questions: cleanedQuestions,
       isCustom: true,
       createdAt: initialExam?.createdAt ?? new Date().toISOString(),
     };
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const built = buildValidatedExam();
-    if (built) onSave(built);
+    if (built) await onSave(built);
   };
 
   const handleExportJson = () => {
     const built = buildValidatedExam();
     if (built) exportExamAsJson(built);
   };
+
+  const combinedError = errorMessage || serverError;
 
   return (
     <div className="max-w-4xl mx-auto px-6 py-10 space-y-8">
@@ -266,56 +394,174 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
         <section className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
           <div className="space-y-1 pb-4 border-b border-slate-200">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              {initialExam ? 'Edit Assessment' : 'Create Assessment'}
+              {initialExam
+                ? `Edit ${tierProfile.assessmentSingular}`
+                : `Create ${tierProfile.assessmentSingular}`}
             </h1>
             <p className="text-sm text-slate-600">
-              Configure timing, grading thresholds, code snippets, and question formats.
+              {hasInstitution
+                ? `Configured for ${tierProfile.label} (${tierProfile.educatorSingular} · ${tierProfile.learnerPlural}).`
+                : 'Configure timing, grading thresholds, code snippets, and question formats.'}
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div className="space-y-1.5">
               <label htmlFor="exam-title" className="block text-xs font-semibold text-slate-700">
-                Assessment Title
+                {tierProfile.assessmentSingular} Title
               </label>
               <input
                 id="exam-title"
                 type="text"
+                maxLength={160}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Operating Systems Midterm"
+                placeholder={
+                  institutionLevel === 'primary'
+                    ? 'e.g., First Term Mathematics Assessment'
+                    : institutionLevel === 'secondary'
+                      ? 'e.g., SSS 2 Chemistry Terminal Examination'
+                      : 'e.g., Operating Systems Midterm'
+                }
                 className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
               />
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="exam-subject" className="block text-xs font-semibold text-slate-700">
-                Subject
+                {tierProfile.subjectLabel}
               </label>
               <input
                 id="exam-subject"
                 type="text"
+                maxLength={80}
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g., Computer Science"
+                placeholder={
+                  institutionLevel === 'primary'
+                    ? 'e.g., Numeracy & Mathematics'
+                    : institutionLevel === 'secondary'
+                      ? 'e.g., Chemistry'
+                      : 'e.g., Computer Science'
+                }
                 className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
               />
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="exam-desc" className="block text-xs font-semibold text-slate-700">
-              Description
-            </label>
-            <textarea
-              id="exam-desc"
-              rows={2}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Brief overview of topics covered..."
-              className="w-full p-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+            <div className="space-y-1.5">
+              <label htmlFor="exam-course-code" className="block text-xs font-semibold text-slate-700">
+                {tierProfile.codeFieldLabel}
+              </label>
+              <input
+                id="exam-course-code"
+                type="text"
+                maxLength={24}
+                value={courseCode}
+                onChange={(e) => setCourseCode(e.target.value.toUpperCase())}
+                placeholder={tierProfile.codeFieldPlaceholder}
+                className="w-full h-10 px-3.5 text-sm font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-brand-600"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="exam-class-level" className="block text-xs font-semibold text-slate-700">
+                {tierProfile.classFieldLabel} (optional)
+              </label>
+              <input
+                id="exam-class-level"
+                type="text"
+                maxLength={40}
+                value={classLevel}
+                onChange={(e) => setClassLevel(e.target.value)}
+                placeholder={tierProfile.classFieldPlaceholder}
+                className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="exam-term" className="block text-xs font-semibold text-slate-700">
+                {tierProfile.termFieldLabel} (optional)
+              </label>
+              <input
+                id="exam-term"
+                type="text"
+                maxLength={40}
+                value={examTerm}
+                onChange={(e) => setExamTerm(e.target.value)}
+                placeholder={tierProfile.termFieldPlaceholder}
+                className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+              />
+            </div>
           </div>
+
+          {isTertiary ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div className="space-y-1.5">
+                <label htmlFor="exam-credit-units" className="block text-xs font-semibold text-slate-700">
+                  Course Credit Units (for GPA compilation)
+                </label>
+                <select
+                  id="exam-credit-units"
+                  value={creditUnits}
+                  onChange={(e) => setCreditUnits(Number(e.target.value))}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                >
+                  {[1, 2, 3, 4, 5, 6].map((unit) => (
+                    <option key={unit} value={unit}>
+                      {unit} Credit Unit{unit === 1 ? '' : 's'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="exam-desc" className="block text-xs font-semibold text-slate-700">
+                  Description
+                </label>
+                <input
+                  id="exam-desc"
+                  type="text"
+                  maxLength={600}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Brief overview of topics covered..."
+                  className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div className="space-y-1.5">
+                <label htmlFor="exam-category" className="block text-xs font-semibold text-slate-700">
+                  Assessment Component
+                </label>
+                <select
+                  id="exam-category"
+                  value={assessmentCategory}
+                  onChange={(e) => setAssessmentCategory(e.target.value as AssessmentCategory)}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                >
+                  <option value="exam">Terminal Examination</option>
+                  <option value="ca">Continuous Assessment (CA)</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="exam-desc" className="block text-xs font-semibold text-slate-700">
+                  Description
+                </label>
+                <input
+                  id="exam-desc"
+                  type="text"
+                  maxLength={600}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Brief overview of topics covered..."
+                  className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
             <div className="space-y-1.5">
@@ -325,7 +571,13 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
               <select
                 id="exam-mode"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as ExamMode)}
+                onChange={(e) => {
+                  const nextMode = e.target.value as ExamMode;
+                  setMode(nextMode);
+                  if (!initialExam && !entryCodeTouched) {
+                    setRequiresEntryCode(nextMode === 'exam');
+                  }
+                }}
                 className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
               >
                 <option value="exam">Timed Exam</option>
@@ -364,6 +616,139 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                 onChange={(e) => setPassingScore(Number(e.target.value))}
                 className="w-full h-10 px-3.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
               />
+            </div>
+          </div>
+
+          {hasInstitution && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="exam-visibility"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Access Scope
+              </label>
+              <select
+                id="exam-visibility"
+                value={visibility}
+                onChange={(e) => setVisibility(e.target.value as ExamVisibility)}
+                className="w-full sm:w-80 h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+              >
+                <option value="institution">
+                  Private to {institutionName || 'Institution'} members
+                </option>
+                <option value="public">Public (visible to all Acadex users)</option>
+              </select>
+            </div>
+          )}
+
+          <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+            <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requiresEntryCode}
+                onChange={(e) => {
+                  setRequiresEntryCode(e.target.checked);
+                  setEntryCodeTouched(true);
+                }}
+                className="mt-0.5 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-semibold text-slate-900">
+                  Require unique exam entry code before starting
+                </span>
+                <span className="block text-slate-600">
+                  Only the {tierProfile.educatorSingular.toLowerCase()} and school account can see
+                  the entry code until you share it with {tierProfile.learnerPlural.toLowerCase()}{' '}
+                  right before the exam begins.
+                </span>
+              </span>
+            </label>
+
+            {requiresEntryCode && (
+              <div className="space-y-1.5 pl-6">
+                <label
+                  htmlFor="exam-custom-entry-code"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Entry Code (leave blank to auto-generate securely on server)
+                </label>
+                <input
+                  id="exam-custom-entry-code"
+                  type="text"
+                  maxLength={24}
+                  value={customEntryCode}
+                  onChange={(e) => setCustomEntryCode(e.target.value.toUpperCase())}
+                  placeholder="Auto-generated (e.g., EXM-4F8A-2C)"
+                  className="w-full sm:w-80 h-9 px-3 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:font-sans focus:outline-none focus:border-brand-600"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-semibold text-slate-900">
+                Schedule Window &amp; Attempt Limits
+              </div>
+              <p className="text-xs text-slate-600">
+                Optionally restrict when {tierProfile.learnerPlural.toLowerCase()} can launch this{' '}
+                {tierProfile.assessmentSingular.toLowerCase()} and cap total attempts per account.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="exam-available-from"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Opens At (optional)
+                </label>
+                <input
+                  id="exam-available-from"
+                  type="datetime-local"
+                  value={availableFrom}
+                  onChange={(e) => setAvailableFrom(e.target.value)}
+                  className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="exam-available-until"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Closes At (optional)
+                </label>
+                <input
+                  id="exam-available-until"
+                  type="datetime-local"
+                  value={availableUntil}
+                  onChange={(e) => setAvailableUntil(e.target.value)}
+                  className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="exam-max-attempts"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Attempt Limit
+                </label>
+                <select
+                  id="exam-max-attempts"
+                  value={maxAttempts}
+                  onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                  className="w-full h-9 px-3 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                >
+                  <option value={0}>Unlimited attempts</option>
+                  <option value={1}>1 attempt only (Single sitting)</option>
+                  <option value={2}>2 attempts max</option>
+                  <option value={3}>3 attempts max</option>
+                  <option value={5}>5 attempts max</option>
+                  <option value={10}>10 attempts max</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -430,7 +815,8 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                     <option value="single">Single Choice</option>
                     <option value="multiple">Multiple Select</option>
                     <option value="boolean">True / False</option>
-                    <option value="short_answer">Short Answer</option>
+                    <option value="short_answer">Short Answer (Exact)</option>
+                    <option value="theory">Theory / Essay (AI Graded)</option>
                   </select>
 
                   <input
@@ -453,7 +839,7 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                       id={`points-${question.id}`}
                       type="number"
                       min={1}
-                      max={20}
+                      max={50}
                       value={question.points}
                       onChange={(e) =>
                         updateQuestion(qIndex, {
@@ -489,6 +875,7 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                 <textarea
                   id={`prompt-${question.id}`}
                   rows={2}
+                  maxLength={1200}
                   value={question.prompt}
                   onChange={(e) => updateQuestion(qIndex, { prompt: e.target.value })}
                   placeholder="Write the question prompt..."
@@ -506,6 +893,7 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                 <textarea
                   id={`snippet-${question.id}`}
                   rows={2}
+                  maxLength={2000}
                   value={question.codeSnippet ?? ''}
                   onChange={(e) => updateQuestion(qIndex, { codeSnippet: e.target.value })}
                   placeholder="e.g., T(n) = 2T(n / 2) + O(n)"
@@ -513,7 +901,53 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                 />
               </div>
 
-              {question.type === 'short_answer' ? (
+              {question.type === 'theory' ? (
+                <div className="space-y-3.5 p-4 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`model-answer-${question.id}`}
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      {tierProfile.educatorSingular} Reference Answer (required for AI marking)
+                    </label>
+                    <textarea
+                      id={`model-answer-${question.id}`}
+                      rows={3}
+                      maxLength={3000}
+                      value={question.modelAnswer ?? ''}
+                      onChange={(e) =>
+                        updateQuestion(qIndex, { modelAnswer: e.target.value })
+                      }
+                      placeholder="Write the expected comprehensive answer that student theory responses will be compared against..."
+                      className="w-full p-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={`keywords-${question.id}`}
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      Expected Keywords / Key Concepts (comma-separated, optional)
+                    </label>
+                    <input
+                      id={`keywords-${question.id}`}
+                      type="text"
+                      value={(question.expectedKeywords ?? []).join(', ')}
+                      onChange={(e) =>
+                        updateQuestion(qIndex, {
+                          expectedKeywords: e.target.value.split(','),
+                        })
+                      }
+                      placeholder="e.g., context switch, PCB, ready queue, CPU scheduling"
+                      className="w-full h-9 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:border-brand-600"
+                    />
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    AI checks student responses for keyword coverage and conceptual alignment with
+                    your reference answer, awarding partial or full marks automatically.
+                  </p>
+                </div>
+              ) : question.type === 'short_answer' ? (
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <label
@@ -601,6 +1035,7 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
 
                         <input
                           type="text"
+                          maxLength={400}
                           value={opt.text}
                           disabled={question.type === 'boolean'}
                           onChange={(e) => updateOptionText(qIndex, opt.id, e.target.value)}
@@ -634,6 +1069,7 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
                 <input
                   id={`exp-${question.id}`}
                   type="text"
+                  maxLength={1000}
                   value={question.explanation}
                   onChange={(e) => updateQuestion(qIndex, { explanation: e.target.value })}
                   placeholder="Optional rationale for the correct answer..."
@@ -644,18 +1080,19 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
           ))}
         </section>
 
-        {errorMessage && (
+        {combinedError && (
           <div
             role="alert"
             className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800"
           >
-            {errorMessage}
+            {combinedError}
           </div>
         )}
 
         <div className="flex items-center justify-end gap-3 pt-2">
           <button
             type="button"
+            disabled={isSaving}
             onClick={onCancel}
             className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
           >
@@ -663,9 +1100,14 @@ export function ExamBuilder({ initialExam, onSave, onCancel }: ExamBuilderProps)
           </button>
           <button
             type="submit"
-            className="px-5 py-2.5 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
+            disabled={isSaving}
+            className="px-5 py-2.5 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:opacity-60 transition-colors"
           >
-            {initialExam ? 'Save Changes' : 'Save Assessment'}
+            {isSaving
+              ? 'Saving...'
+              : initialExam
+                ? 'Save Changes'
+                : 'Save Assessment'}
           </button>
         </div>
       </form>

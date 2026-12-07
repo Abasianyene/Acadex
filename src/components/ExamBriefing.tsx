@@ -1,22 +1,42 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Clock, Eye, Maximize2, ShieldCheck } from 'lucide-react';
-import { Exam, ExamSessionConfig } from '../types/exam';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  CalendarClock,
+  CheckCircle2,
+  Clock,
+  Eye,
+  KeyRound,
+  Maximize2,
+  ShieldCheck,
+} from 'lucide-react';
+import { Exam, ExamSessionConfig, InstitutionLevel } from '../types/exam';
+import { getInstitutionProfile } from '../utils/institutionProfile';
 import { getTotalExamPoints } from '../utils/storage';
 
 interface ExamBriefingProps {
   exam: Exam;
   initialCandidateName: string;
+  institutionLevel?: InstitutionLevel;
+  errorMessage?: string | null;
+  isStarting?: boolean;
   onBack: () => void;
-  onStart: (config: ExamSessionConfig) => void;
+  onStart: (config: ExamSessionConfig) => Promise<void> | void;
 }
 
 export function ExamBriefing({
   exam,
   initialCandidateName,
+  institutionLevel,
+  errorMessage = null,
+  isStarting = false,
   onBack,
   onStart,
 }: ExamBriefingProps) {
   const [candidateName, setCandidateName] = useState(initialCandidateName);
+  const [entryCode, setEntryCode] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [shuffleOptions, setShuffleOptions] = useState(false);
   const [enableInstantCheck, setEnableInstantCheck] = useState(exam.mode === 'practice');
@@ -27,12 +47,38 @@ export function ExamBriefing({
     Boolean(exam.requireFullscreenPrompt)
   );
 
+  const tierProfile = getInstitutionProfile(institutionLevel);
   const totalPoints = getTotalExamPoints(exam);
+  const displayedError = localError || errorMessage;
+  const educatorLower = tierProfile.educatorSingular.toLowerCase();
+
+  const nowMs = Date.now();
+  const opensMs = exam.availableFrom ? Date.parse(exam.availableFrom) : NaN;
+  const closesMs = exam.availableUntil ? Date.parse(exam.availableUntil) : NaN;
+  const isNotOpenYet = Number.isFinite(opensMs) && nowMs < opensMs;
+  const isClosed = Number.isFinite(closesMs) && nowMs > closesMs;
+  const attemptsUsed = exam.userAttemptsUsed ?? 0;
+  const limitReached =
+    typeof exam.maxAttempts === 'number' &&
+    exam.maxAttempts >= 1 &&
+    attemptsUsed >= exam.maxAttempts;
+  const isBlocked = !exam.hasAnswerKey && (isNotOpenYet || isClosed || limitReached);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setLocalError(null);
+
+    const normalizedCode = entryCode.trim().toUpperCase();
+    if (exam.requiresEntryCode && !normalizedCode) {
+      setLocalError(
+        `Please enter the exam entry code given by your ${educatorLower} or school.`
+      );
+      return;
+    }
+
     onStart({
-      candidateName: candidateName.trim() || 'Candidate',
+      candidateName: candidateName.trim() || tierProfile.learnerSingular,
+      entryCode: exam.requiresEntryCode ? normalizedCode : undefined,
       shuffleQuestions,
       shuffleOptions,
       enableInstantCheck: exam.mode === 'practice' ? enableInstantCheck : false,
@@ -57,10 +103,46 @@ export function ExamBriefing({
         className="bg-white border border-slate-200 rounded-xl p-8 space-y-8"
       >
         <div className="space-y-3 pb-6 border-b border-slate-200">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+            {exam.institutionName && (
+              <>
+                <span className="text-brand-700 font-semibold">{exam.institutionName}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            {exam.courseCode && (
+              <>
+                <span className="font-mono font-semibold text-slate-800">{exam.courseCode}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span>{exam.subject}</span>
             <span aria-hidden="true">·</span>
-            <span>{exam.mode === 'exam' ? 'Timed Examination' : 'Practice Quiz'}</span>
+            <span>
+              {exam.mode === 'practice'
+                ? 'Practice Quiz'
+                : exam.assessmentCategory === 'ca'
+                  ? 'Continuous Assessment (CA)'
+                  : tierProfile.assessmentSingular}
+            </span>
+            {exam.classLevel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{exam.classLevel}</span>
+              </>
+            )}
+            {exam.examTerm && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{exam.examTerm}</span>
+              </>
+            )}
+            {institutionLevel === 'tertiary' && typeof exam.creditUnits === 'number' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-slate-700">{exam.creditUnits} Credit Units</span>
+              </>
+            )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance">
             {exam.title}
@@ -88,27 +170,116 @@ export function ExamBriefing({
             </div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Passing Score</div>
+            <div className="text-xs text-slate-500">
+              {institutionLevel === 'primary' ? 'Proficiency Mark' : 'Passing Score'}
+            </div>
             <div className="mt-1 text-xl font-bold text-slate-900 font-mono tabular-nums">
               {exam.passingScore}%
             </div>
           </div>
         </div>
 
+        {(exam.availableFrom || exam.availableUntil || exam.maxAttempts) && (
+          <div
+            className={`p-3.5 rounded-lg border text-xs space-y-1 ${
+              isBlocked
+                ? 'bg-red-50 border-red-200 text-red-900'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-semibold">
+              <CalendarClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Schedule &amp; Attempt Policy</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {Number.isFinite(opensMs) && (
+                <span>Opens: {new Date(opensMs).toLocaleString()}</span>
+              )}
+              {Number.isFinite(closesMs) && (
+                <span>Closes: {new Date(closesMs).toLocaleString()}</span>
+              )}
+              {typeof exam.maxAttempts === 'number' && exam.maxAttempts >= 1 && (
+                <span>
+                  Attempts: {attemptsUsed} used / {exam.maxAttempts} allowed
+                </span>
+              )}
+            </div>
+            {exam.hasAnswerKey && (isNotOpenYet || isClosed || limitReached) && (
+              <div className="text-[11px] font-medium text-brand-700">
+                Author preview enabled — schedule and attempt caps are bypassed for your account.
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="space-y-5 pt-4 border-t border-slate-200">
+          {exam.requiresEntryCode && (
+            <div className="p-4 rounded-xl bg-brand-50/60 border border-brand-200 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <KeyRound className="w-4 h-4 text-brand-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <label
+                    htmlFor="exam-entry-code"
+                    className="block text-xs font-semibold text-slate-900"
+                  >
+                    Exam Entry Code Required
+                  </label>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {tierProfile.entryCodeHint}.
+                  </p>
+                </div>
+              </div>
+
+              <input
+                id="exam-entry-code"
+                type="text"
+                autoComplete="off"
+                maxLength={32}
+                value={entryCode}
+                onChange={(e) => {
+                  setEntryCode(e.target.value.toUpperCase());
+                  if (localError) setLocalError(null);
+                }}
+                placeholder="EXM-XXXX-XX"
+                className="w-full h-10 px-3.5 text-sm font-mono uppercase tracking-wider bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:normal-case placeholder:tracking-normal placeholder:font-sans focus:outline-none focus:border-brand-600"
+              />
+
+              {exam.canViewEntryCode && exam.entryCode && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-700">
+                  <span>
+                    {tierProfile.educatorSingular} / School code:{' '}
+                    <span className="font-mono font-semibold text-slate-900">
+                      {exam.entryCode}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEntryCode(exam.entryCode ?? '');
+                      setLocalError(null);
+                    }}
+                    className="text-xs font-semibold text-brand-700 hover:text-brand-800 underline underline-offset-4"
+                  >
+                    Fill code
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label
               htmlFor="candidate-name"
               className="block text-xs font-semibold text-slate-700"
             >
-              Candidate Name
+              {institutionLevel ? `${tierProfile.learnerSingular} Name` : 'Candidate Name'}
             </label>
             <input
               id="candidate-name"
               type="text"
               value={candidateName}
               onChange={(e) => setCandidateName(e.target.value)}
-              placeholder="Enter your full name (optional)"
+              placeholder="Enter full name (optional)"
               className="w-full h-10 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600"
             />
           </div>
@@ -228,20 +399,42 @@ export function ExamBriefing({
           </div>
         </div>
 
+        {displayedError && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-lg bg-red-50 border border-red-200 flex items-start gap-2.5 text-xs font-medium text-red-800"
+          >
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{displayedError}</span>
+          </div>
+        )}
+
         <div className="pt-4 flex items-center justify-end gap-3">
           <button
             type="button"
+            disabled={isStarting}
             onClick={onBack}
-            className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+            className="px-4 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
+            disabled={isStarting || isBlocked}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed transition-colors"
           >
-            <span>Begin Assessment</span>
-            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            <span>
+              {isBlocked
+                ? isClosed
+                  ? 'Assessment Closed'
+                  : isNotOpenYet
+                    ? 'Not Open Yet'
+                    : 'Attempt Limit Reached'
+                : isStarting
+                  ? 'Verifying Code...'
+                  : 'Begin Assessment'}
+            </span>
+            {!isBlocked && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
           </button>
         </div>
       </form>

@@ -1,15 +1,31 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BarChart3,
+  CalendarClock,
+  Check,
   Clock,
+  Copy,
   Download,
+  KeyRound,
+  Lock,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { ActiveExamSession, Exam, ExamAttempt, ExamMode, WorkspaceRole } from '../types/exam';
+import type {
+  ActiveExamSession,
+  Exam,
+  ExamAttempt,
+  ExamMode,
+  UserAccount,
+} from '../types/exam';
+import { ApiError, fetchFullExamForAuthor } from '../utils/api';
+import { getInstitutionProfile } from '../utils/institutionProfile';
+import { ExamAnalyticsModal } from './ExamAnalyticsModal';
 import {
   exportExamAsJson,
   formatTimeRemaining,
@@ -21,39 +37,59 @@ interface ExamCatalogProps {
   exams: Exam[];
   attempts: ExamAttempt[];
   activeSession: ActiveExamSession | null;
-  workspaceRole: WorkspaceRole;
-  onChangeWorkspaceRole: (role: WorkspaceRole) => void;
+  currentUser: UserAccount | null;
+  isLoading: boolean;
   onResumeSession: () => void;
   onDiscardSession: () => void;
   onSelectExam: (exam: Exam) => void;
   onEditExam: (exam: Exam) => void;
   onDeleteExam: (examId: string) => void;
-  onImportExams: (exams: Exam[]) => void;
+  onImportExams: (exams: Exam[]) => Promise<void>;
+  onRotateEntryCode?: (examId: string) => Promise<void>;
   onCreateNew: () => void;
+  onOpenAuth: () => void;
 }
 
 export function ExamCatalog({
   exams,
   attempts,
   activeSession,
-  workspaceRole,
-  onChangeWorkspaceRole,
+  currentUser,
+  isLoading,
   onResumeSession,
   onDiscardSession,
   onSelectExam,
   onEditExam,
   onDeleteExam,
   onImportExams,
+  onRotateEntryCode,
   onCreateNew,
+  onOpenAuth,
 }: ExamCatalogProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [modeFilter, setModeFilter] = useState<'all' | ExamMode>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [copiedExamId, setCopiedExamId] = useState<string | null>(null);
+  const [rotatingExamId, setRotatingExamId] = useState<string | null>(null);
+  const [analyticsExam, setAnalyticsExam] = useState<{ id: string; title: string } | null>(null);
   const [importStatus, setImportStatus] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const canAuthor = currentUser?.role === 'teacher' || currentUser?.role === 'institution';
+  const tierLevel = currentUser?.institutionLevel;
+  const tierProfile = getInstitutionProfile(tierLevel);
+  const hasInstitutionContext = Boolean(currentUser?.institutionId && tierLevel);
+
+  const displayRoleLabel = useMemo(() => {
+    if (!currentUser) return '';
+    if (!hasInstitutionContext) return currentUser.role;
+    if (currentUser.role === 'student') return tierProfile.learnerSingular;
+    if (currentUser.role === 'teacher') return tierProfile.educatorSingular;
+    return `${tierProfile.shortLabel} Admin`;
+  }, [currentUser, hasInstitutionContext, tierProfile]);
 
   const subjects = useMemo(() => {
     return Array.from(new Set(exams.map((e) => e.subject))).sort();
@@ -68,6 +104,8 @@ export function ExamCatalog({
       return (
         exam.title.toLowerCase().includes(q) ||
         exam.subject.toLowerCase().includes(q) ||
+        (exam.courseCode?.toLowerCase().includes(q) ?? false) ||
+        (exam.classLevel?.toLowerCase().includes(q) ?? false) ||
         exam.description.toLowerCase().includes(q)
       );
     });
@@ -103,7 +141,7 @@ export function ExamCatalog({
     try {
       const text = await file.text();
       const imported = parseImportedExamsJson(text);
-      onImportExams(imported);
+      await onImportExams(imported);
       setImportStatus({
         type: 'success',
         message: `Imported ${imported.length} assessment${imported.length === 1 ? '' : 's'} from ${file.name}.`,
@@ -111,13 +149,69 @@ export function ExamCatalog({
     } catch (err) {
       setImportStatus({
         type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to parse assessment JSON file.',
+        message:
+          err instanceof ApiError || err instanceof Error
+            ? err.message
+            : 'Unable to parse assessment file.',
       });
+    }
+  };
+
+  const handleExportExam = async (exam: Exam) => {
+    try {
+      const fullExam = await fetchFullExamForAuthor(exam.id);
+      exportExamAsJson(fullExam);
+    } catch (err) {
+      setImportStatus({
+        type: 'error',
+        message: err instanceof ApiError ? err.message : 'Unable to export assessment.',
+      });
+    }
+  };
+
+  const handleCopyEntryCode = async (examId: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedExamId(examId);
+      window.setTimeout(() => {
+        setCopiedExamId((prev) => (prev === examId ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard blocked in some headless browsers
+    }
+  };
+
+  const handleRotateCode = async (examId: string) => {
+    if (!onRotateEntryCode) return;
+    setRotatingExamId(examId);
+    try {
+      await onRotateEntryCode(examId);
+    } finally {
+      setRotatingExamId(null);
     }
   };
 
   return (
     <div className="max-w-6xl mx-auto px-6 py-10 space-y-8">
+      {!currentUser && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold text-slate-900">Guest Preview Mode</div>
+            <p className="text-xs text-slate-600">
+              Sign in as a Pupil / Student, Teacher / Lecturer, or Primary, Secondary, or Tertiary
+              Institution to save attempts and compile results.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+          >
+            Sign In / Create Account
+          </button>
+        </section>
+      )}
+
       {activeSession && (
         <section
           aria-label="In-progress assessment"
@@ -163,15 +257,34 @@ export function ExamCatalog({
 
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-8 border-b border-slate-200">
         <div className="space-y-3 max-w-2xl">
-          <div className="text-xs font-medium text-slate-500">
-            Computer-Based Examination & Quiz Workspace
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
+            <span>
+              {hasInstitutionContext
+                ? `${tierProfile.label} Examination Workspace`
+                : 'Computer-Based Examination & Quiz Workspace'}
+            </span>
+            {currentUser && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-slate-700">
+                  {currentUser.name} ({displayRoleLabel})
+                </span>
+              </>
+            )}
+            {currentUser?.institutionName && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-brand-700">{currentUser.institutionName}</span>
+              </>
+            )}
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance">
             Focused assessments with instant grading
           </h1>
           <p className="text-base text-slate-600 leading-relaxed">
-            Select a timed examination or practice quiz below, review questions with keyboard
-            navigation, and inspect topic mastery upon completion.
+            {hasInstitutionContext
+              ? `Select a ${tierProfile.assessmentSingular.toLowerCase()} or practice quiz below, review items with keyboard navigation, and inspect mastery upon completion.`
+              : 'Select a timed examination or practice quiz below, review questions with keyboard navigation, and inspect topic mastery upon completion.'}
           </p>
         </div>
 
@@ -198,30 +311,14 @@ export function ExamCatalog({
       </section>
 
       <section aria-label="Workspace controls and filters" className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
-            {(
-              [
-                { id: 'candidate', label: 'Candidate View' },
-                { id: 'instructor', label: 'Instructor View' },
-              ] as const
-            ).map((roleTab) => (
-              <button
-                key={roleTab.id}
-                type="button"
-                onClick={() => onChangeWorkspaceRole(roleTab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  workspaceRole === roleTab.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {roleTab.label}
-              </button>
-            ))}
-          </div>
+        {canAuthor && (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="text-xs font-medium text-slate-600">
+              {hasInstitutionContext
+                ? `${tierProfile.shortLabel} authoring enabled · ${tierProfile.gradingScaleSummary}`
+                : `Authoring tools enabled for ${currentUser?.role} accounts`}
+            </div>
 
-          {workspaceRole === 'instructor' && (
             <div className="flex flex-wrap items-center gap-2.5">
               <input
                 ref={fileInputRef}
@@ -244,11 +341,15 @@ export function ExamCatalog({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Author Assessment</span>
+                <span>
+                  {hasInstitutionContext
+                    ? `Author ${tierProfile.assessmentSingular}`
+                    : 'Author Assessment'}
+                </span>
               </button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {importStatus && (
           <div
@@ -304,7 +405,9 @@ export function ExamCatalog({
               onChange={(e) => setSubjectFilter(e.target.value)}
               className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-brand-600"
             >
-              <option value="all">All Subjects</option>
+              <option value="all">
+                {tierLevel === 'tertiary' ? 'All Departments / Subjects' : 'All Subjects'}
+              </option>
               {subjects.map((subject) => (
                 <option key={subject} value={subject}>
                   {subject}
@@ -322,7 +425,11 @@ export function ExamCatalog({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search exams or topics..."
+              placeholder={
+                tierLevel === 'tertiary'
+                  ? 'Search course code, title, or topic...'
+                  : 'Search subject, class, or topic...'
+              }
               aria-label="Search exams or topics"
               className="w-full h-9 pl-9 pr-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-brand-600"
             />
@@ -330,7 +437,16 @@ export function ExamCatalog({
         </div>
       </section>
 
-      {filteredExams.length === 0 ? (
+      {isLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {[1, 2, 3, 4].map((skeleton) => (
+            <div
+              key={skeleton}
+              className="h-48 bg-white border border-slate-200 rounded-xl p-6 animate-pulse"
+            />
+          ))}
+        </div>
+      ) : filteredExams.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-4">
           <h2 className="text-lg font-semibold text-slate-900">No matching assessments</h2>
           <p className="text-sm text-slate-600 max-w-md mx-auto">
@@ -348,14 +464,16 @@ export function ExamCatalog({
             >
               Reset Filters
             </button>
-            <button
-              type="button"
-              onClick={onCreateNew}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              Create Exam
-            </button>
+            {canAuthor && (
+              <button
+                type="button"
+                onClick={onCreateNew}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                Create {tierProfile.assessmentSingular}
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -363,6 +481,33 @@ export function ExamCatalog({
           {filteredExams.map((exam) => {
             const totalPoints = getTotalExamPoints(exam);
             const stats = attemptStatsByExam.get(exam.id);
+            const canManageThisExam = Boolean(exam.isCustom && exam.hasAnswerKey);
+            const canViewAnalytics = Boolean(
+              canManageThisExam || (canAuthor && !exam.isCustom)
+            );
+            const nowMs = Date.now();
+            const opensMs = exam.availableFrom ? Date.parse(exam.availableFrom) : NaN;
+            const closesMs = exam.availableUntil ? Date.parse(exam.availableUntil) : NaN;
+            const isNotOpenYet = Number.isFinite(opensMs) && nowMs < opensMs;
+            const isClosed = Number.isFinite(closesMs) && nowMs > closesMs;
+            const attemptsUsed = exam.userAttemptsUsed ?? stats?.count ?? 0;
+            const limitReached =
+              typeof exam.maxAttempts === 'number' &&
+              exam.maxAttempts >= 1 &&
+              attemptsUsed >= exam.maxAttempts;
+            const isBlockedForCandidate =
+              !canManageThisExam && (isNotOpenYet || isClosed || limitReached);
+            const assessmentModeText =
+              exam.mode === 'practice'
+                ? 'Practice Quiz'
+                : exam.assessmentCategory === 'ca'
+                  ? 'Continuous Assessment (CA)'
+                  : tierLevel === 'primary'
+                    ? 'Terminal Test'
+                    : tierLevel === 'secondary'
+                      ? 'Terminal Exam'
+                      : 'Course Exam';
+
             return (
               <article
                 key={exam.id}
@@ -370,11 +515,40 @@ export function ExamCatalog({
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-xs font-medium text-slate-500 truncate">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500 min-w-0">
+                      {exam.courseCode && (
+                        <>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {exam.courseCode}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <span>{exam.subject}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{exam.mode === 'exam' ? 'Timed Exam' : 'Practice Quiz'}</span>
-                      {exam.isCustom && (
+                      <span>{assessmentModeText}</span>
+                      {exam.classLevel && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{exam.classLevel}</span>
+                        </>
+                      )}
+                      {exam.examTerm && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{exam.examTerm}</span>
+                        </>
+                      )}
+                      {exam.visibility === 'institution' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-brand-700">
+                            <Lock className="w-3 h-3" aria-hidden="true" />
+                            {exam.institutionName || 'Institution'}
+                          </span>
+                        </>
+                      )}
+                      {exam.isCustom && exam.visibility !== 'institution' && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-brand-700">Custom</span>
@@ -383,17 +557,28 @@ export function ExamCatalog({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {workspaceRole === 'instructor' && (
+                      {canViewAnalytics && (
                         <button
                           type="button"
-                          onClick={() => exportExamAsJson(exam)}
+                          onClick={() => setAnalyticsExam({ id: exam.id, title: exam.title })}
+                          aria-label={`View item analytics for ${exam.title}`}
+                          title="Item & Score Analytics"
+                          className="p-1.5 text-slate-500 hover:text-brand-700 rounded-md hover:bg-brand-50 transition-colors"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                      {canAuthor && (
+                        <button
+                          type="button"
+                          onClick={() => handleExportExam(exam)}
                           aria-label={`Export ${exam.title}`}
                           className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md hover:bg-slate-100 transition-colors"
                         >
                           <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
-                      {exam.isCustom && (
+                      {canManageThisExam && (
                         <>
                           <button
                             type="button"
@@ -424,6 +609,105 @@ export function ExamCatalog({
                       {exam.description}
                     </p>
                   </div>
+
+                  {exam.canViewEntryCode && exam.entryCode ? (
+                    <div className="p-3 rounded-lg bg-brand-50/70 border border-brand-200 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-slate-600">
+                          Entry Code ({tierProfile.educatorSingular} &amp; School only)
+                        </div>
+                        <div className="font-mono text-sm font-bold tracking-wider text-slate-900">
+                          {exam.entryCode}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyEntryCode(exam.id, exam.entryCode!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
+                        >
+                          {copiedExamId === exam.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                        {onRotateEntryCode && (
+                          <button
+                            type="button"
+                            disabled={rotatingExamId === exam.id}
+                            onClick={() => handleRotateCode(exam.id)}
+                            aria-label={`Rotate entry code for ${exam.title}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                rotatingExamId === exam.id ? 'animate-spin' : ''
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span>Rotate</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    exam.requiresEntryCode && (
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-amber-800">
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Entry code required ({tierProfile.entryCodeHint.toLowerCase()})
+                        </span>
+                      </div>
+                    )
+                  )}
+
+                  {(exam.availableFrom || exam.availableUntil || exam.maxAttempts) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {(exam.availableFrom || exam.availableUntil) && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
+                            isClosed
+                              ? 'bg-red-50 border-red-200 text-red-800'
+                              : isNotOpenYet
+                                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <CalendarClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {isClosed
+                              ? `Closed ${new Date(closesMs).toLocaleString()}`
+                              : isNotOpenYet
+                                ? `Opens ${new Date(opensMs).toLocaleString()}`
+                                : Number.isFinite(closesMs)
+                                  ? `Closes ${new Date(closesMs).toLocaleString()}`
+                                  : `Opened ${new Date(opensMs).toLocaleString()}`}
+                          </span>
+                        </span>
+                      )}
+
+                      {typeof exam.maxAttempts === 'number' && exam.maxAttempts >= 1 && (
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 rounded-md border font-mono text-[11px] font-semibold ${
+                            limitReached && !canManageThisExam
+                              ? 'bg-red-50 border-red-200 text-red-800'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {currentUser && !canManageThisExam
+                            ? `${attemptsUsed}/${exam.maxAttempts} attempts used`
+                            : `Max ${exam.maxAttempts} attempt${exam.maxAttempts === 1 ? '' : 's'}`}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-4">
@@ -433,6 +717,12 @@ export function ExamCatalog({
                     <span>{exam.durationMinutes} min</span>
                     <span aria-hidden="true">·</span>
                     <span>{totalPoints} pts</span>
+                    {tierLevel === 'tertiary' && typeof exam.creditUnits === 'number' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-700 font-medium">{exam.creditUnits} CU</span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span>{exam.passingScore}% pass</span>
                     {stats && (
@@ -447,17 +737,34 @@ export function ExamCatalog({
 
                   <button
                     type="button"
+                    disabled={isBlockedForCandidate}
                     onClick={() => onSelectExam(exam)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-brand-600 transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Start</span>
-                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {isBlockedForCandidate
+                        ? isClosed
+                          ? 'Closed'
+                          : isNotOpenYet
+                            ? 'Scheduled'
+                            : 'Limit Reached'
+                        : 'Start'}
+                    </span>
+                    {!isBlockedForCandidate && <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
                   </button>
                 </div>
               </article>
             );
           })}
         </section>
+      )}
+
+      {analyticsExam && (
+        <ExamAnalyticsModal
+          examId={analyticsExam.id}
+          examTitle={analyticsExam.title}
+          onClose={() => setAnalyticsExam(null)}
+        />
       )}
     </div>
   );

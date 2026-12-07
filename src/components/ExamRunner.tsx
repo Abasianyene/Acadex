@@ -12,17 +12,29 @@ import {
   RotateCcw,
   XCircle,
 } from 'lucide-react';
-import { ActiveExamSession, Exam, ExamAttempt, ExamSessionConfig, Question } from '../types/exam';
+import type {
+  ActiveExamSession,
+  Exam,
+  ExamAttempt,
+  ExamSessionConfig,
+  Question,
+  QuestionCheckFeedback,
+} from '../types/exam';
+import {
+  ApiError,
+  checkPracticeQuestionOnServer,
+  submitExamToServer,
+} from '../utils/api';
 import {
   clearActiveSession,
-  evaluateSingleQuestion,
   formatTimeRemaining,
-  gradeExamSubmission,
   saveActiveSession,
 } from '../utils/storage';
 
 interface ExamRunnerProps {
   exam: Exam;
+  sessionId: string;
+  startedAt: string;
   questions: Question[];
   candidateName: string;
   config: ExamSessionConfig;
@@ -35,6 +47,8 @@ const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 export function ExamRunner({
   exam,
+  sessionId,
+  startedAt,
   questions,
   candidateName,
   config,
@@ -56,6 +70,13 @@ export function ExamRunner({
   const [checkedIds, setCheckedIds] = useState<Set<string>>(
     () => new Set(resumedSession?.checkedIds ?? [])
   );
+  const [checkedResults, setCheckedResults] = useState<Record<string, QuestionCheckFeedback>>(
+    resumedSession?.checkedResults ?? {}
+  );
+  const [checkingQuestion, setCheckingQuestion] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [runnerError, setRunnerError] = useState<string | null>(null);
+
   const [secondsLeft, setSecondsLeft] = useState(
     resumedSession?.secondsLeft ?? totalDurationSeconds
   );
@@ -65,7 +86,7 @@ export function ExamRunner({
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
-  const startedAtRef = useRef<string>(resumedSession?.startedAt ?? new Date().toISOString());
+  const startedAtRef = useRef<string>(resumedSession?.startedAt ?? startedAt);
   const hasSubmittedRef = useRef(false);
 
   const currentQuestion = questions[currentIndex];
@@ -95,15 +116,10 @@ export function ExamRunner({
   useEffect(() => {
     if (!config.tabSwitchDetection) return;
 
-    const handleFocusLoss = () => {
-      if (hasSubmittedRef.current) return;
-      setTabSwitchCount((c) => c + 1);
-      setShowTabWarning(true);
-    };
-
     const handleVisibilityChange = () => {
-      if (document.hidden) {
-        handleFocusLoss();
+      if (document.hidden && !hasSubmittedRef.current) {
+        setTabSwitchCount((c) => c + 1);
+        setShowTabWarning(true);
       }
     };
 
@@ -116,6 +132,7 @@ export function ExamRunner({
   useEffect(() => {
     if (hasSubmittedRef.current) return;
     saveActiveSession({
+      sessionId,
       examId: exam.id,
       examSnapshot: exam,
       questions,
@@ -125,6 +142,7 @@ export function ExamRunner({
       textAnswers,
       flaggedIds: Array.from(flaggedIds),
       checkedIds: Array.from(checkedIds),
+      checkedResults,
       currentIndex,
       startedAt: startedAtRef.current,
       secondsLeft,
@@ -135,46 +153,65 @@ export function ExamRunner({
     answers,
     candidateName,
     checkedIds,
+    checkedResults,
     config,
     currentIndex,
     exam,
     flaggedIds,
     questions,
     secondsLeft,
+    sessionId,
     tabSwitchCount,
     textAnswers,
   ]);
 
   const finalizeSubmission = useCallback(
-    (remainingSeconds: number) => {
-      if (hasSubmittedRef.current) return;
-      hasSubmittedRef.current = true;
-      clearActiveSession();
-      if (document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
-      }
+    async (remainingSeconds: number) => {
+      if (hasSubmittedRef.current || isSubmitting) return;
+      setIsSubmitting(true);
+      setRunnerError(null);
       const elapsed = Math.max(1, totalDurationSeconds - remainingSeconds);
-      const attempt = gradeExamSubmission({
-        exam,
-        questions,
-        answers,
-        textAnswers,
-        flaggedIds,
-        candidateName,
-        startedAt: startedAtRef.current,
-        durationSecondsUsed: elapsed,
-        tabSwitchCount: config.tabSwitchDetection ? tabSwitchCount : undefined,
-      });
-      onComplete(attempt);
+
+      try {
+        const attempt = await submitExamToServer({
+          examId: exam.id,
+          sessionId,
+          candidateName,
+          answers,
+          textAnswers,
+          flaggedIds: Array.from(flaggedIds),
+          questionOrder: questions.map((q) => q.id),
+          durationSecondsUsed: elapsed,
+          tabSwitchCount: config.tabSwitchDetection ? tabSwitchCount : undefined,
+        });
+
+        hasSubmittedRef.current = true;
+        clearActiveSession();
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        onComplete(attempt);
+      } catch (err) {
+        setRunnerError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to submit your exam right now. Your answers remain saved locally.'
+        );
+        setShowSubmitModal(true);
+      } finally {
+        setIsSubmitting(false);
+      }
     },
     [
       answers,
       candidateName,
       config.tabSwitchDetection,
-      exam,
+      exam.id,
       flaggedIds,
+      isSubmitting,
       onComplete,
       questions,
+      sessionId,
       tabSwitchCount,
       textAnswers,
       totalDurationSeconds,
@@ -196,10 +233,10 @@ export function ExamRunner({
   }, []);
 
   useEffect(() => {
-    if (secondsLeft === 0 && !hasSubmittedRef.current) {
+    if (secondsLeft === 0 && !hasSubmittedRef.current && !isSubmitting) {
       finalizeSubmission(0);
     }
-  }, [secondsLeft, finalizeSubmission]);
+  }, [secondsLeft, finalizeSubmission, isSubmitting]);
 
   const selectOption = useCallback(
     (optionId: string) => {
@@ -240,7 +277,7 @@ export function ExamRunner({
 
   const clearSelection = () => {
     if (!currentQuestion || checkedIds.has(currentQuestion.id)) return;
-    if (currentQuestion.type === 'short_answer') {
+    if (currentQuestion.type === 'short_answer' || currentQuestion.type === 'theory') {
       setTextAnswers((prev) => {
         const copy = { ...prev };
         delete copy[currentQuestion.id];
@@ -255,9 +292,29 @@ export function ExamRunner({
     }
   };
 
-  const checkCurrentQuestion = () => {
-    if (!currentQuestion || !config.enableInstantCheck) return;
-    setCheckedIds((prev) => new Set(prev).add(currentQuestion.id));
+  const checkCurrentQuestion = async () => {
+    if (!currentQuestion || !config.enableInstantCheck || checkingQuestion) return;
+    setCheckingQuestion(true);
+    setRunnerError(null);
+
+    try {
+      const feedback = await checkPracticeQuestionOnServer({
+        sessionId,
+        questionId: currentQuestion.id,
+        selectedOptionIds: answers[currentQuestion.id] ?? [],
+        textAnswer: textAnswers[currentQuestion.id] ?? '',
+      });
+      setCheckedIds((prev) => new Set(prev).add(currentQuestion.id));
+      setCheckedResults((prev) => ({ ...prev, [currentQuestion.id]: feedback }));
+    } catch (err) {
+      setRunnerError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to check answer right now. Please try again.'
+      );
+    } finally {
+      setCheckingQuestion(false);
+    }
   };
 
   useEffect(() => {
@@ -284,7 +341,10 @@ export function ExamRunner({
       } else if (event.key.toLowerCase() === 'f') {
         event.preventDefault();
         toggleFlag();
-      } else if (currentQuestion?.type !== 'short_answer') {
+      } else if (
+        currentQuestion?.type !== 'short_answer' &&
+        currentQuestion?.type !== 'theory'
+      ) {
         const num = Number(event.key);
         if (num >= 1 && num <= (currentQuestion?.options.length ?? 0)) {
           event.preventDefault();
@@ -300,7 +360,7 @@ export function ExamRunner({
 
   const isQuestionAnswered = useCallback(
     (q: Question) => {
-      if (q.type === 'short_answer') {
+      if (q.type === 'short_answer' || q.type === 'theory') {
         return (textAnswers[q.id]?.trim().length ?? 0) > 0;
       }
       return (answers[q.id]?.length ?? 0) > 0;
@@ -320,16 +380,7 @@ export function ExamRunner({
   const isFlagged = currentQuestion ? flaggedIds.has(currentQuestion.id) : false;
   const isCurrentAnswered = currentQuestion ? isQuestionAnswered(currentQuestion) : false;
   const isCurrentChecked = currentQuestion ? checkedIds.has(currentQuestion.id) : false;
-
-  const instantCheckResult = useMemo(() => {
-    if (!currentQuestion || !isCurrentChecked) return null;
-    return evaluateSingleQuestion(
-      currentQuestion,
-      selectedIds,
-      currentTextAnswer,
-      isFlagged
-    );
-  }, [currentQuestion, currentTextAnswer, isCurrentChecked, isFlagged, selectedIds]);
+  const instantCheckResult = currentQuestion ? checkedResults[currentQuestion.id] ?? null : null;
 
   const handleDiscardExit = () => {
     clearActiveSession();
@@ -346,27 +397,29 @@ export function ExamRunner({
   return (
     <div className="min-h-screen bg-[#F7F9F7] flex flex-col">
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-4 min-w-0">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-6">
+          <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
             <button
               type="button"
               onClick={() => setShowExitModal(true)}
-              className="text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className="py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
               Exit
             </button>
             <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
             <div className="truncate">
-              <div className="text-sm font-semibold text-slate-900 truncate">{exam.title}</div>
+              <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                {exam.title}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Exit full screen' : 'Enter full screen'}
-              className="p-2 text-slate-500 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="hidden sm:inline-flex p-2 text-slate-500 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
             >
               {isFullscreen ? (
                 <Minimize2 className="w-4 h-4" aria-hidden="true" />
@@ -376,30 +429,49 @@ export function ExamRunner({
             </button>
 
             <div
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border font-mono text-sm font-semibold tabular-nums ${
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-lg border font-mono text-xs sm:text-sm font-semibold tabular-nums ${
                 isLowTime
                   ? 'bg-red-50 border-red-200 text-red-700'
                   : 'bg-slate-50 border-slate-200 text-slate-800'
               }`}
               aria-live="polite"
             >
-              <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
               <span>{formatTimeRemaining(secondsLeft)}</span>
-              {isLowTime && <span className="text-xs font-sans font-medium">Low time</span>}
+              {isLowTime && (
+                <span className="hidden md:inline text-xs font-sans font-medium">Low time</span>
+              )}
             </div>
 
             <button
               type="button"
               onClick={() => setShowSubmitModal(true)}
-              className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0"
+              className="px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0"
             >
-              Submit Exam
+              <span className="sm:hidden">Submit</span>
+              <span className="hidden sm:inline">Submit Exam</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {runnerError && !showSubmitModal && (
+          <div
+            role="alert"
+            className="p-4 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-4 text-xs text-red-900"
+          >
+            <span>{runnerError}</span>
+            <button
+              type="button"
+              onClick={() => setRunnerError(null)}
+              className="font-semibold underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {config.tabSwitchDetection && showTabWarning && (
           <div
             role="alert"
@@ -444,7 +516,9 @@ export function ExamRunner({
                       ? 'True / False'
                       : currentQuestion.type === 'short_answer'
                         ? 'Short Answer'
-                        : 'Single choice'}
+                        : currentQuestion.type === 'theory'
+                          ? 'Theory · AI Graded'
+                          : 'Single choice'}
                 </span>
                 {currentQuestion.type === 'multiple' && currentQuestion.allowPartialCredit && (
                   <>
@@ -483,7 +557,31 @@ export function ExamRunner({
               )}
             </div>
 
-            {currentQuestion.type === 'short_answer' ? (
+            {currentQuestion.type === 'theory' ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="theory-answer-input"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Your Theory Response (marked by AI for key concepts & conceptual alignment)
+                  </label>
+                  <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                    {currentTextAnswer.length} / 3000
+                  </span>
+                </div>
+                <textarea
+                  id="theory-answer-input"
+                  rows={6}
+                  maxLength={3000}
+                  value={currentTextAnswer}
+                  disabled={isCurrentChecked}
+                  onChange={(e) => updateTextAnswer(e.target.value)}
+                  placeholder="Write a clear explanation covering key concepts, definitions, and reasoning..."
+                  className="w-full p-4 text-sm leading-relaxed bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 disabled:bg-slate-50 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+            ) : currentQuestion.type === 'short_answer' ? (
               <div className="space-y-2">
                 <label
                   htmlFor="short-answer-input"
@@ -495,6 +593,7 @@ export function ExamRunner({
                 <input
                   id="short-answer-input"
                   type="text"
+                  maxLength={500}
                   value={currentTextAnswer}
                   disabled={isCurrentChecked}
                   onChange={(e) => updateTextAnswer(e.target.value)}
@@ -508,11 +607,12 @@ export function ExamRunner({
                   const isSelected = selectedIds.includes(option.id);
                   const letter = OPTION_LETTERS[optionIdx] ?? String(optionIdx + 1);
                   const isCorrectOpt =
-                    isCurrentChecked && currentQuestion.correctOptionIds.includes(option.id);
+                    isCurrentChecked &&
+                    Boolean(instantCheckResult?.correctOptionIds.includes(option.id));
                   const isWrongSelected =
                     isCurrentChecked &&
                     isSelected &&
-                    !currentQuestion.correctOptionIds.includes(option.id);
+                    !instantCheckResult?.correctOptionIds.includes(option.id);
 
                   let containerStyle =
                     'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 text-slate-800';
@@ -607,18 +707,59 @@ export function ExamRunner({
 
                 {currentQuestion.type === 'short_answer' &&
                   !instantCheckResult.isCorrect &&
-                  currentQuestion.acceptedAnswers && (
+                  instantCheckResult.acceptedAnswers && (
                     <div className="text-xs">
                       Accepted answer:{' '}
                       <span className="font-mono font-semibold">
-                        {currentQuestion.acceptedAnswers.join(' / ')}
+                        {instantCheckResult.acceptedAnswers.join(' / ')}
                       </span>
                     </div>
                   )}
 
-                {currentQuestion.explanation && (
+                {currentQuestion.type === 'theory' && instantCheckResult.gradedByAi && (
+                  <div className="space-y-2 pt-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-semibold">
+                        Conceptual Relatability:{' '}
+                        <span className="font-mono">{instantCheckResult.relatabilityScore ?? 0}%</span>
+                      </span>
+                      {instantCheckResult.matchedKeywords &&
+                        instantCheckResult.matchedKeywords.length > 0 && (
+                          <span>
+                            Matched keywords:{' '}
+                            <span className="font-mono font-semibold">
+                              {instantCheckResult.matchedKeywords.join(', ')}
+                            </span>
+                          </span>
+                        )}
+                    </div>
+                    {instantCheckResult.missingKeywords &&
+                      instantCheckResult.missingKeywords.length > 0 && (
+                        <div>
+                          Missing concepts:{' '}
+                          <span className="font-mono font-semibold">
+                            {instantCheckResult.missingKeywords.join(', ')}
+                          </span>
+                        </div>
+                      )}
+                    {instantCheckResult.aiFeedback && (
+                      <p className="leading-relaxed">
+                        <span className="font-semibold">AI Marker Feedback: </span>
+                        {instantCheckResult.aiFeedback}
+                      </p>
+                    )}
+                    {instantCheckResult.modelAnswer && (
+                      <div className="p-2.5 rounded-lg bg-white/70 border border-current/15">
+                        <span className="font-semibold">Reference Answer: </span>
+                        {instantCheckResult.modelAnswer}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {instantCheckResult.explanation && (
                   <p className="text-xs sm:text-sm leading-relaxed opacity-90">
-                    {currentQuestion.explanation}
+                    {instantCheckResult.explanation}
                   </p>
                 )}
               </div>
@@ -650,11 +791,11 @@ export function ExamRunner({
                   <button
                     type="button"
                     onClick={checkCurrentQuestion}
-                    disabled={!isCurrentAnswered}
+                    disabled={!isCurrentAnswered || checkingQuestion}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-brand-700 bg-brand-50 border border-brand-200 rounded-lg hover:bg-brand-100 disabled:opacity-40 disabled:pointer-events-none transition-colors"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Check Answer</span>
+                    <span>{checkingQuestion ? 'Checking...' : 'Check Answer'}</span>
                   </button>
                 )}
               </div>
@@ -789,9 +930,18 @@ export function ExamRunner({
                 Submit Assessment?
               </h2>
               <p className="text-sm text-slate-600">
-                Once submitted, your answers will be graded immediately and the timer will stop.
+                Your answers are verified and graded securely on the server upon submission.
               </p>
             </div>
+
+            {runnerError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800"
+              >
+                {runnerError}
+              </div>
+            )}
 
             {(unansweredCount > 0 || flaggedIds.size > 0) && (
               <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
@@ -816,6 +966,7 @@ export function ExamRunner({
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => setShowSubmitModal(false)}
                 className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
               >
@@ -823,10 +974,15 @@ export function ExamRunner({
               </button>
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => finalizeSubmission(secondsLeft)}
-                className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 transition-colors"
+                className="px-4 py-2 text-xs font-semibold text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:opacity-60 transition-colors"
               >
-                Confirm & Submit
+                {isSubmitting
+                  ? questions.some((q) => q.type === 'theory')
+                    ? 'Submitting & AI-grading...'
+                    : 'Submitting...'
+                  : 'Confirm & Submit'}
               </button>
             </div>
           </div>
